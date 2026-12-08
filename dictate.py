@@ -20,7 +20,6 @@ import sys
 import threading
 import time
 import wave
-import winsound
 import traceback
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -122,6 +121,8 @@ IDLE_WARN = float(cfg("IDLE_WARN", "10"))
 # always preserved - this only overlaps the network waits.
 MAX_PARALLEL = int(cfg("MAX_PARALLEL", "3"))
 PASTE_DELAY = float(cfg("PASTE_DELAY", "0.05"))
+# Volume of the ON/OFF/error notification tones (0.0 to 1.0).
+BEEP_VOLUME = max(0.0, min(1.0, float(cfg("BEEP_VOLUME", "0.12"))))
 MIN_PHRASE = float(cfg("MIN_PHRASE", "0.7"))
 MAX_PHRASE = 25.0
 PRE_ROLL_SEC = 0.30
@@ -193,17 +194,30 @@ def log(msg):
 def beep(kind):
     try:
         if kind == "on":
-            winsound.Beep(1000, 90)
-            winsound.Beep(1400, 90)
+            tones = ((1000, 0.09), (1400, 0.09))
         elif kind == "off":
-            winsound.Beep(700, 90)
-            winsound.Beep(450, 90)
+            tones = ((700, 0.09), (450, 0.09))
         elif kind == "error":
-            winsound.Beep(300, 400)
+            tones = ((300, 0.4),)
+        else:
+            return
+        rate = 44100
+        parts = []
+        for index, (frequency, duration) in enumerate(tones):
+            count = int(rate * duration)
+            t = np.arange(count, dtype=np.float32) / rate
+            tone = np.sin(2 * np.pi * frequency * t).astype(np.float32)
+            fade = min(int(rate * 0.005), count // 2)
+            if fade:
+                tone[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
+                tone[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+            parts.append(tone * BEEP_VOLUME)
+            if index + 1 < len(tones):
+                parts.append(np.zeros(int(rate * 0.03), dtype=np.float32))
+        sd.play(np.concatenate(parts), samplerate=rate, blocking=True)
     except Exception:
+        # Notification sound must never affect dictation.
         pass
-
-
 class Badge:
     """Small always-on-top status window that never takes focus."""
 
@@ -464,7 +478,16 @@ def _load_local_model():
     try:
         MODELS_DIR.mkdir(exist_ok=True)
         os.environ.setdefault("HF_HOME", str(MODELS_DIR))
+        # The app is often started from the Windows Startup folder, where
+        # stdout/stderr are None.  Hugging Face's download progress bar then
+        # crashes with "'NoneType' object has no attribute 'write'" before
+        # the model can be downloaded.  Disable it before importing HF.
+        os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
         os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+        if sys.stdout is None:
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")
+        if sys.stderr is None:
+            sys.stderr = open(os.devnull, "w", encoding="utf-8")
         import onnxruntime as ort
         import onnx_asr
         so = ort.SessionOptions()
