@@ -1520,12 +1520,19 @@ class Tray:
     def do_mark(self):
         st = self.status if self.core_live else None
         before = ((st or {}).get("marks") or {}).get("written", 0)
-        try:
-            self.state_dir.mkdir(parents=True, exist_ok=True)
-            (self.state_dir / "mark.trigger").write_text(str(time.time()), encoding="utf-8")
-        except OSError as exc:
-            self.log("mark: trigger not written: %s" % exc)
-            return
+        if "cmd1" in ((st or {}).get("caps") or []):
+            try:
+                self.send_command("mark")
+            except OSError as exc:
+                self.log("mark: command not written: %s" % exc)
+                return
+        else:
+            try:
+                self.state_dir.mkdir(parents=True, exist_ok=True)
+                (self.state_dir / "mark.trigger").write_text(str(time.time()), encoding="utf-8")
+            except OSError as exc:
+                self.log("mark: trigger not written: %s" % exc)
+                return
         facts = self.tray_facts()
         self.log("mark: sent; status=%s; idle_input=%ss; fg=%s" % (
             json.dumps({k: (st or {}).get(k) for k in ("active", "pipeline", "audio", "hook_age_s")},
