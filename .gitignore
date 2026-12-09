@@ -15,6 +15,8 @@ _*/
 
 # Рабочие файлы и записи голоса
 dictate.log
+logs/
+state/
 last_phrase.wav
 phrases/
 _*.py

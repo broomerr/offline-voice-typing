@@ -12,13 +12,18 @@ https://github.com/alex80674097219/ukrainian-voice-typing
 
 import base64
 import ctypes
+import faulthandler
+import hashlib
 import io
+import json
 import os
 import queue
 import re
+import shutil
 import sys
 import threading
 import time
+import uuid
 import wave
 import traceback
 from collections import deque
@@ -141,6 +146,48 @@ SNR_FACTOR = float(cfg("SNR_FACTOR", "3.5"))
 TARGET_PEAK = 0.5
 MAX_GAIN = float(cfg("MAX_GAIN", "25.0"))
 
+# Діагностика (див. розділ "diagnostics" нижче). Лише журнали і дампи,
+# на розпізнавання, пороги і вставку не впливає.
+DIAG = cfg("DIAG", "1").strip().lower() not in ("0", "no", "off", "")
+DIAG_ENVELOPE = cfg("DIAG_ENVELOPE", "0").strip().lower() \
+    not in ("0", "no", "off", "")
+MARK_HOTKEY = cfg("MARK_HOTKEY", "ctrl+alt+b").strip()
+MARK_KEEP = max(1, int(cfg("MARK_KEEP", "10")))
+MARK_DAYS = float(cfg("MARK_DAYS", "7"))
+# Авто-мітки (спрацювання детекторів) мають власний бюджет ротації і за
+# замовчуванням не пишуть звук: детектори ще не перевірені на цьому мікрофоні.
+AUTO_MARK_KEEP = max(0, int(cfg("AUTO_MARK_KEEP", "5")))
+AUTO_MARK_AUDIO = cfg("AUTO_MARK_AUDIO", "0").strip().lower() \
+    not in ("0", "no", "off", "")
+LOGS_DIR = BASE_DIR / "logs"
+STATE_DIR = BASE_DIR / "state"
+MARKS_DIR = LOGS_DIR / "marks"
+TRIGGER_FILE = STATE_DIR / "mark.trigger"
+
+# --- tray status file (docs/tray-contract.md, Phase A) ----------------------
+HEARTBEAT_FILE = STATE_DIR / "heartbeat.json"
+HB_FILE_EVERY = 2.0
+_phase = ["starting"]
+_last_err = {"kind": None, "t": 0.0}
+_hook_last = [0.0]
+_wd_tick = [0.0]
+_hotkeys = {"toggle": [], "double_tap": None, "lang": None, "mark": None}
+_launcher = os.environ.get("DICTATE_LAUNCHER", "")
+
+
+def _read_status_period():
+    raw = cfg("STATUS_PERIOD", "2")
+    try:
+        v = float(raw)
+        if 0.5 <= v <= 30.0:
+            return v, None
+    except Exception:
+        pass
+    return 2.0, raw
+
+
+STATUS_PERIOD, _STATUS_PERIOD_BAD = _read_status_period()
+
 # Whisper-family models emit these on silence/noise instead of nothing.
 FILLERS = {
     "дякую", "дякую!", "дякую.", "дякуємо", "спасибо", "спасибо.",
@@ -178,8 +225,20 @@ _stats = {"ok": 0, "drop": 0, "took": [], "peak": []}  # зведення за �
 _ui = None
 
 
+_log_day = [None]   # день останнього запису: при зміні пишемо рядок з датою
+_log_fail = [0]     # скільки записів у лог не вдалося (було б мовчки)
+
+
 def log(msg):
-    line = "[%s] %s" % (datetime.now().strftime("%H:%M:%S"), msg)
+    now = datetime.now()
+    line = "[%s] %s" % (now.strftime("%H:%M:%S"), msg)
+    day = now.strftime("%Y-%m-%d")
+    if _log_day[0] != day:
+        # Усі інші рядки лишаються з часом доби; цей рядок дає їм дату.
+        # Пишеться при першому записі процесу і після кожної півночі.
+        _log_day[0] = day
+        line = "[%s] --- date %s (%s) ---\n%s" % (
+            now.strftime("%H:%M:%S"), day, now.strftime("%a"), line)
     try:
         print(line)
     except Exception:
@@ -188,7 +247,7 @@ def log(msg):
         with open(LOG_FILE, "a", encoding="utf-8") as fh:
             fh.write(line + "\n")
     except Exception:
-        pass
+        _log_fail[0] += 1
 
 
 def beep(kind):
@@ -473,11 +532,172 @@ _local = {"model": None, "error": None, "lock": threading.Lock()}
 _last_engine = ["cloud"]
 
 
+class _ModelMissing(Exception):
+    """Файлів моделі немає (або неповні). Ядро НІКОЛИ не качає модель саме."""
+
+
+def _hf_cache_dir():
+    for name in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        if os.environ.get(name):
+            return Path(os.environ[name])
+    return Path(os.environ.get("HF_HOME") or MODELS_DIR) / "hub"
+
+
+def _model_location(repo):
+    """Лише читання диска: де в кеші Hugging Face лежить знімок моделі.
+    Повертає dict: repo, rev (повний id знімка або None), snapshot (Path або
+    None, якщо немає), expected (шлях для повідомлення про помилку)."""
+    if not repo:
+        return {"repo": None, "rev": None, "snapshot": None,
+                "expected": "(no known Hugging Face repo for LOCAL_MODEL=%r)"
+                % LOCAL_MODEL}
+    root = _hf_cache_dir() / ("models--" + repo.replace("/", "--"))
+    snaps = root / "snapshots"
+    rev = None
+    try:
+        rev = (root / "refs" / "main").read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    snap = None
+    if rev and (snaps / rev).is_dir():
+        snap = snaps / rev
+    elif snaps.is_dir():
+        cand = sorted((p for p in snaps.iterdir() if p.is_dir()),
+                      key=lambda p: p.stat().st_mtime)
+        if cand:
+            snap = cand[-1]
+            rev = snap.name
+    return {"repo": repo, "rev": rev, "snapshot": snap,
+            "expected": str(snaps / (rev or "<revision>"))}
+
+
+def _fetch_cmd():
+    py = BASE_DIR / "venv" / "Scripts" / "python.exe"
+    return '"%s" "%s"' % (py if py.exists() else "python",
+                          BASE_DIR / "fetch_model.py")
+
+
+# Хеші файлів моделі: рахуються ОДИН раз у фоні, потім беруться з кешу
+# state/model_hash_cache.json (ключ: шлях + розмір + mtime_ns).
+_model_info = {}
+
+
+def _hash_cache_path():
+    return STATE_DIR / "model_hash_cache.json"
+
+
+def _hash_cache_load():
+    try:
+        return json.loads(_hash_cache_path().read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _hash_cache_save(cache):
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = _hash_cache_path().with_suffix(".tmp")
+        tmp.write_text(json.dumps(cache, indent=1), encoding="utf-8")
+        os.replace(tmp, _hash_cache_path())
+    except Exception as exc:
+        log("WARNING model hash cache not saved: %s" % exc)
+
+
+def _hash_cached(files):
+    """{ім'я: sha256}, якщо ВСІ файли є в кеші з тими ж розміром і mtime."""
+    cache, out = _hash_cache_load(), {}
+    try:
+        for p in files:
+            st, ent = p.stat(), cache.get(str(p))
+            if not ent or ent.get("size") != st.st_size \
+                    or ent.get("mtime_ns") != st.st_mtime_ns:
+                return None
+            out[p.name] = ent["sha256"]
+    except Exception:
+        return None
+    return out
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(8 * 1048576)
+            if not chunk:
+                break
+            h.update(chunk)
+            time.sleep(0.005)       # не займати диск/CPU без перерви
+    return h.hexdigest()
+
+
+def _model_hash_worker(files):
+    """Фоновий потік після "ready": ніколи не затримує готовність."""
+    t0 = time.time()
+    try:
+        cache = _hash_cache_load()
+        out, computed = [], False
+        for p in files:
+            st, ent = p.stat(), cache.get(str(p))
+            if ent and ent.get("size") == st.st_size \
+                    and ent.get("mtime_ns") == st.st_mtime_ns:
+                h = ent["sha256"]
+            else:
+                h = _sha256_file(p)
+                cache[str(p)] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns,
+                                 "sha256": h}
+                computed = True
+            out.append((p.name, h))
+        if computed:
+            _hash_cache_save(cache)
+        log("model hash: %s (%s %.1f s; sha256 prefix 16 hex, full in "
+            "state/model_hash_cache.json)"
+            % (" ".join("%s=%s" % (n, h[:16]) for n, h in out),
+               "computed" if computed else "cached", time.time() - t0))
+    except Exception as exc:
+        log("WARNING model hash failed: %s" % exc)
+
+
+def _start_model_hash(files):
+    th = threading.Thread(target=_model_hash_worker, args=(files,),
+                          name="model-hash", daemon=True)
+    th.start()
+    return th
+
+
+def _model_source():
+    if "LOCAL_MODEL" in _settings:
+        return "settings"
+    return "env" if "GD_LOCAL_MODEL" in os.environ else "default"
+
+
+def _model_line(loc, files, ort, load_s):
+    import importlib.metadata as md
+    try:
+        v_asr = md.version("onnx-asr")
+    except Exception:
+        v_asr = "?"
+    cached = _hash_cached(files)
+    return ("model: id=%s repo=%s rev=%s quant=%s path=%s files=%s "
+            "onnx_asr=%s ort=%s ep_avail=%s threads=%d/1 source=%s "
+            "hash=%s load_s=%.1f"
+            % (LOCAL_MODEL, loc["repo"], (loc["rev"] or "?")[:7], LOCAL_QUANT,
+               loc["snapshot"],
+               ",".join("%s:%d" % (p.name, p.stat().st_size) for p in files),
+               v_asr, ort.__version__,
+               "/".join(ort.get_available_providers()), LOCAL_THREADS,
+               _model_source(), "cached" if cached else "pending", load_s))
+
+
 def _load_local_model():
     t0 = time.time()
     try:
         MODELS_DIR.mkdir(exist_ok=True)
         os.environ.setdefault("HF_HOME", str(MODELS_DIR))
+        # Офлайн-захист: ядро НІКОЛИ не качає модель мовчки (раніше при
+        # відсутніх файлах onnx-asr тихо завантажував ~670 МБ). Прапорець
+        # ставиться ДО імпорту huggingface_hub; модель вантажиться за явним
+        # шляхом до знімка в кеші. Завантаження - лише вручну: fetch_model.py.
+        os.environ["HF_HUB_OFFLINE"] = "1"
         # The app is often started from the Windows Startup folder, where
         # stdout/stderr are None.  Hugging Face's download progress bar then
         # crashes with "'NoneType' object has no attribute 'write'" before
@@ -490,17 +710,50 @@ def _load_local_model():
             sys.stderr = open(os.devnull, "w", encoding="utf-8")
         import onnxruntime as ort
         import onnx_asr
+        try:    # якщо huggingface_hub уже був імпортований до прапорця
+            import huggingface_hub.constants as _hfc
+            _hfc.HF_HUB_OFFLINE = True
+        except Exception:
+            pass
+        from onnx_asr.resolver import model_repos
+        repo = LOCAL_MODEL if "/" in LOCAL_MODEL \
+            else model_repos.get(LOCAL_MODEL)
+        loc = _model_location(repo)
+        if loc["snapshot"] is None:
+            raise _ModelMissing("not installed (%s)" % loc["expected"])
         so = ort.SessionOptions()
         so.intra_op_num_threads = LOCAL_THREADS
         so.inter_op_num_threads = 1
-        model = onnx_asr.load_model(LOCAL_MODEL, quantization=LOCAL_QUANT,
-                                    sess_options=so)
+        try:
+            model = onnx_asr.load_model(LOCAL_MODEL, path=loc["snapshot"],
+                                        quantization=LOCAL_QUANT,
+                                        sess_options=so)
+        except FileNotFoundError as exc:
+            raise _ModelMissing("incomplete (%s; %s)"
+                                % (loc["snapshot"], exc)) from exc
         # Прогрів: перший виклик завжди довший, хай він буде не на живій фразі.
         model.recognize(np.zeros(SAMPLE_RATE, dtype=np.float32),
                         sample_rate=SAMPLE_RATE)
         _local["model"] = model
         log("local model ready: %s (%s, %d threads) in %.1f s"
             % (LOCAL_MODEL, LOCAL_QUANT, LOCAL_THREADS, time.time() - t0))
+        try:
+            files = sorted(p for p in loc["snapshot"].iterdir() if p.is_file())
+            _model_info.update(loc=loc, files=files)
+            log(_model_line(loc, files, ort, time.time() - t0))
+            _start_model_hash(files)
+        except Exception as exc:
+            log("WARNING model identity line failed: %s" % exc)
+    except _ModelMissing as exc:
+        _local["error"] = exc
+        log("ERROR local model failed to load: %s; the app never downloads "
+            "models by itself - fetch it manually (you run it): %s"
+            % (exc, _fetch_cmd()))
+        ui("show", "модель не знайдена - див. dictate.log (fetch_model.py)",
+           True)
+        threading.Timer(8.0, lambda: _ui and _ui.hide()).start()
+        if LOCAL_FALLBACK:
+            log("all phrases will go to the cloud (%s)" % STT_MODEL)
     except Exception as exc:
         _local["error"] = exc
         log("ERROR local model failed to load: %s" % exc)
@@ -542,8 +795,12 @@ def transcribe_local(data):
         sr = wf.getframerate()
         pcm = wf.readframes(wf.getnframes())
     audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+    t_lock = time.time()
     with _local["lock"]:
+        t_run = time.time()
         text = (model.recognize(audio, sample_rate=sr) or "").strip()
+    _tl.lock_wait = t_run - t_lock      # діагностика: черга до моделі
+    _tl.run = time.time() - t_run       # діагностика: сам прогін моделі
     _last_lang[0] = _guess_lang(text)
     return text
 
@@ -640,6 +897,36 @@ def _load_replacements():
 REPLACEMENTS = _load_replacements()
 
 
+def _log_terms():
+    """Рядок старту: скільки правил словника завантажено. Таблиця, що не
+    спрацьовує (порожня, не читається, частково пропущена), мала б бути
+    видна в логу. Поведінку замін не змінює."""
+    try:
+        n = len(REPLACEMENTS)
+        cand = 0
+        if REPL_FILE.exists():
+            for raw in REPL_FILE.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if line and not line.startswith("#") and "=" in line \
+                        and line.split("=", 1)[0].strip():
+                    cand += 1
+        if not REPL_FILE.exists():
+            log("WARNING terms: 0 rules - %s does not exist, brand-name "
+                "replacements will not fire" % REPL_FILE.name)
+        elif n == 0:
+            log("WARNING terms: 0 rules loaded from %s (%d candidate lines) "
+                "- brand-name replacements will not fire"
+                % (REPL_FILE.name, cand))
+        else:
+            log("terms: %d rules loaded from %s" % (n, REPL_FILE.name))
+            if n != cand:
+                log("WARNING terms: %d candidate lines in %s but %d rules "
+                    "loaded (see 'WARNING replacements.txt' above)"
+                    % (cand, REPL_FILE.name, n))
+    except Exception as exc:
+        log("WARNING terms check failed: %s" % exc)
+
+
 def fix_terms(text):
     for rx, rep in REPLACEMENTS:
         text = rx.sub(rep, text)
@@ -680,9 +967,1369 @@ def archive(data, text):
         pass
 
 
+# ----------------------------------------------------------- diagnostics ---
+# Тільки спостереження: нічого тут не змінює пороги, підсилення, вставку чи
+# гарячі клавіші. Вимикається DIAG=0. Правила:
+#  * аудіо-callback лише пише у кільце і збільшує прості лічильники (int);
+#  * heartbeat, пошук аномалій і trigger-файл живуть у idle_watchdog;
+#  * гаряча клавіша мітки лише додає запис у deque і ставить Event, а дамп
+#    пише окремий потік;
+#  * кожна проба в try/except: діагностика не має права зламати диктування.
+# 15 с звуку лежать лише в пам'яті; на диск потрапляють тільки при "мітці"
+# (audio.wav у logs/marks/<час>/ - там ваша мова).
+RING_N = 15 * SAMPLE_RATE          # 15 с, int16 mono на частоті захоплення
+HB_EVERY = 5.0                     # період heartbeat, с
+AUTO_MARK_GAP = 300.0              # авто-мітка одного виду - не частіше за 5 хв
+_I16 = 32767.0
+
+_ring = np.zeros(RING_N, dtype=np.int16)   # виділено один раз
+_cb_tmp = np.zeros(BLOCK * 4, dtype=np.float32)
+_ring_w = 0       # скільки семплів записано всього; пише лише callback
+_cb_count = 0     # скільки разів викликали callback
+_cb_status = 0    # скільки разів callback приніс непорожній status
+_cb_first = 0.0   # час першого callback поточного ON
+_cb_last = 0.0    # час останнього callback
+_cb_err = 0       # скільки разів діагностична частина callback впала
+
+_prog = {"disp": 0.0, "dec_start": 0.0, "dec_end": 0.0,
+         "paste_t0": 0.0, "paste_end": 0.0}     # час останнього прогресу
+_gate = {"t": 0.0, "floor": None, "thr": None, "speaking": False}
+_decoding = {}    # seq -> коли почалося розпізнавання
+_pending = {}     # future -> коли відправили в пул
+_stage = {}       # seq -> (черга, розпізнавання, очікування lock, прогін)
+_tl = threading.local()
+_on = {}          # дані поточного ON
+_dstate = {"last_hb": "", "last_auto": {}, "sup_log": {}, "tick_err": 0,
+           "trig": None, "hb_count": 0, "last_tick": 0.0, "pw_next": 0.0,
+           "pw_key": None, "hb_pw_key": None, "hb_pf": None, "cb_stalled": None, "cb_next_log": 0.0,
+           "lock_seen": None, "lock_next": 0.0, "open_next": 0.0}
+_mark_ev = threading.Event()
+_mark_reasons = deque(maxlen=16)
+_mark_last = {"manual": 0.0, "auto": 0.0}
+_marks_written = [0]
+_fh_file = None
+# <час>[_auto][_N]: ручні мітки і авто-мітки мають окремі бюджети ротації
+_MARK_RX = re.compile(r"^\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(_auto)?(_\d+)?$")
+_SETTINGS_SHOWN = (
+    "ENGINE", "LOCAL_MODEL", "LOCAL_QUANT", "LOCAL_THREADS", "LOCAL_FALLBACK",
+    "LANGUAGE", "HOTKEY", "SUPPRESS", "DOUBLE_TAP", "TAP_GAP", "TAP_MAX_HOLD",
+    "SAMPLE_RATE", "BLOCK", "SILENCE_TAIL", "JOIN_WINDOW", "IDLE_OFF",
+    "IDLE_WARN", "MAX_PARALLEL", "PASTE_DELAY", "BEEP_VOLUME", "MIN_PHRASE",
+    "MAX_PHRASE", "PRE_ROLL_SEC", "MIN_PEAK", "PEAK_SNR", "MIN_VOICED",
+    "ABS_FLOOR", "SNR_FACTOR", "TARGET_PEAK", "MAX_GAIN", "DIAG",
+    "DIAG_ENVELOPE", "MARK_HOTKEY", "MARK_KEEP", "MARK_DAYS",
+    "AUTO_MARK_KEEP", "AUTO_MARK_AUDIO")
+
+
+def _diag_cb(indata, status):
+    """Викликається з аудіо-callback: ціле кільце + кілька int/float."""
+    global _ring_w, _cb_count, _cb_status, _cb_first, _cb_last, _cb_err
+    # Лічильники ДО запису в кільце: збій кільця не має виглядати як мертвий
+    # мікрофон (cb/s і age cb у heartbeat лишаються правдивими).
+    now = time.time()
+    _cb_last = now
+    if not _cb_first:
+        _cb_first = now
+    _cb_count += 1
+    if status:
+        _cb_status += 1
+    try:
+        x = indata[:, 0]
+        n = x.shape[0]
+        if n > RING_N:
+            x = x[-RING_N:]
+            n = RING_N
+        if n <= _cb_tmp.shape[0]:
+            t = _cb_tmp[:n]
+            np.multiply(x, _I16, out=t)
+        else:
+            t = x * _I16
+        np.rint(t, out=t)
+        np.clip(t, -32768.0, 32767.0, out=t)    # int16 не переповнюється
+        w = _ring_w
+        pos = w % RING_N
+        end = pos + n
+        if end <= RING_N:
+            _ring[pos:end] = t
+        else:
+            k = RING_N - pos
+            _ring[pos:] = t[:k]
+            _ring[:end - RING_N] = t[k:]
+        _ring_w = w + n          # після запису: читач бачить лише готове
+    except Exception:
+        _cb_err += 1
+
+
 def audio_callback(indata, frames, time_info, status):
+    if DIAG:
+        try:
+            _diag_cb(indata, status)
+        except Exception:
+            pass                 # діагностика не може зупинити потік
     if _active:
         _audio_q.put(indata[:, 0].copy())
+
+
+def _ring_read(start, end):
+    """Семпли [start, end) всього потоку, обрізані до того, що ще є в кільці.
+    Повертає (копія int16, індекс першого семпла)."""
+    end = min(end, _ring_w)
+    start = max(start, 0)
+    if end <= start:
+        return np.zeros(0, dtype=np.int16), max(start, end)
+    n = end - start
+    if n > RING_N:
+        start = end - RING_N
+        n = RING_N
+    a = start % RING_N
+    if a + n <= RING_N:
+        out = _ring[a:a + n].copy()
+    else:
+        out = np.concatenate((_ring[a:], _ring[:n - (RING_N - a)]))
+    # callback міг продовжити писати: початок копії міг бути перезаписаний
+    over = min(n, _ring_w - RING_N - start)
+    if over > 0:
+        out = out[over:]
+        start += over
+    return out, start
+
+
+def _sig_stats(x16):
+    """(DC, RMS без DC, пік, частка нулів) для int16-сегмента."""
+    if x16.size == 0:
+        return None
+    x = x16.astype(np.float32) / _I16
+    dc = float(x.mean())
+    ac = x - dc
+    return (dc, float(np.sqrt(np.mean(ac * ac))), float(np.abs(x).max()),
+            float(np.count_nonzero(x16 == 0)) / x16.size)
+
+
+def _block_ac_rms(x16, size):
+    """RMS без DC для кожного блоку по size семплів."""
+    m = (x16.size // size) * size
+    if m == 0:
+        return np.zeros(0, dtype=np.float32)
+    b = x16[:m].astype(np.float32).reshape(-1, size) / _I16
+    b = b - b.mean(axis=1, keepdims=True)
+    return np.sqrt(np.mean(b * b, axis=1))
+
+
+def _db(v):
+    return int(round(20.0 * np.log10(max(float(v), 1e-5))))
+
+
+def _age(t, now):
+    return "-" if not t else "%.1f" % (now - t)
+
+
+def _oldest_age(values, now):
+    vals = list(values)
+    return (now - min(vals)) if vals else 0.0
+
+
+# --- живлення і тротлінг (лише читання; нічого не змінює в системі) --------
+# Гіпотеза: Windows гальмує фоновий pythonw без вікна (32 с розпізнавання
+# після 2.5 год простою). Тут тільки фіксуємо контекст: джерело живлення,
+# схему живлення, режим тротлінгу і клас пріоритету цього процесу. Жодного
+# SetProcessInformation / зміни пріоритету / схеми. Викликається з потоків
+# watchdog, ON і розпізнавання - ніколи з аудіо-callback. Кожна проба в
+# try/except: збій дає "unavailable(...)", а не виняток.
+SLOW_DECODE_FACTOR = 3.0     # "повільне" розпізнавання: > 3 x медіани
+SLOW_MIN_SAMPLES = 3         # мінімум фраз для медіани
+_took_hist = deque(maxlen=50)    # тривалості розпізнавання між сесіями
+_pw_dlls = {}
+_pw_name_cache = {}
+# Імена GUID "режиму живлення" (повзунок Windows 10/11). Взято з пам'яті,
+# НЕ перевірено на цьому ПК (немає `powercfg /overlaylist`); невідомий GUID
+# друкується як є.
+_OVERLAY_NAMES = {
+    "00000000-0000-0000-0000-000000000000": "balanced",
+    "961cc777-2547-4f9d-8174-7d86181b8a7a": "best power efficiency",
+    "3af9b8d9-7c97-431d-ad78-34a8bfea439f": "better battery",
+    "ded574b5-45a0-4f42-8737-46345c09c238": "best performance",
+}
+_PRIO_NAMES = {0x20: "normal", 0x40: "idle", 0x80: "high", 0x100: "realtime",
+               0x4000: "below_normal", 0x8000: "above_normal"}
+
+
+class _SystemPowerStatus(ctypes.Structure):
+    _fields_ = [("ACLineStatus", ctypes.c_ubyte),
+                ("BatteryFlag", ctypes.c_ubyte),
+                ("BatteryLifePercent", ctypes.c_ubyte),
+                ("SystemStatusFlag", ctypes.c_ubyte),
+                ("BatteryLifeTime", ctypes.c_uint32),
+                ("BatteryFullLifeTime", ctypes.c_uint32)]
+
+
+class _ProcessPowerThrottling(ctypes.Structure):
+    _fields_ = [("Version", ctypes.c_uint32),
+                ("ControlMask", ctypes.c_uint32),
+                ("StateMask", ctypes.c_uint32)]
+
+
+def _pw_dll(name):
+    """Приватний дескриптор DLL: прототипи не чіпають спільний ctypes.windll."""
+    dll = _pw_dlls.get(name)
+    if dll is None:
+        dll = ctypes.WinDLL(name, use_last_error=True)
+        vp, dw = ctypes.c_void_p, ctypes.c_uint32
+        protos = {
+            "kernel32": {
+                "GetSystemPowerStatus": ([vp], ctypes.c_int),
+                "GetCurrentProcess": ([], vp),
+                "GetPriorityClass": ([vp], dw),
+                "GetProcessInformation": ([vp, ctypes.c_int, vp, dw],
+                                          ctypes.c_int),
+                "K32GetProcessMemoryInfo": ([vp, vp, dw], ctypes.c_int),
+                "LocalFree": ([vp], vp)},
+            "powrprof": {
+                "PowerGetActiveScheme": ([vp, ctypes.POINTER(vp)], dw),
+                "PowerReadFriendlyName": ([vp, vp, vp, vp, vp,
+                                           ctypes.POINTER(dw)], dw),
+                "PowerGetEffectiveOverlayScheme": ([vp], ctypes.c_int32)},
+        }.get(name, {})
+        for fname, (argtypes, restype) in protos.items():
+            fn = getattr(dll, fname, None)
+            if fn is not None:
+                fn.argtypes = argtypes
+                fn.restype = restype
+        _pw_dlls[name] = dll
+    return dll
+
+
+def _pw_status():
+    """(джерело, батарея, режим економії) - ключ для виявлення змін окремо
+    від відсотка заряду, який змінюється постійно."""
+    s = _SystemPowerStatus()
+    if not _pw_dll("kernel32").GetSystemPowerStatus(ctypes.byref(s)):
+        raise OSError("GetSystemPowerStatus failed (%d)"
+                      % ctypes.get_last_error())
+    src = {0: "battery", 1: "AC"}.get(s.ACLineStatus, "unknown")
+    if s.BatteryFlag == 128:
+        batt = "none"
+    elif s.BatteryLifePercent == 255:
+        batt = "?"
+    else:
+        batt = "%d%%" % s.BatteryLifePercent
+    return src, batt, "on" if s.SystemStatusFlag & 1 else "off"
+
+
+def _pw_guid_text(raw):
+    return str(uuid.UUID(bytes_le=bytes(raw)))
+
+
+def _pw_friendly(raw16):
+    p = _pw_dll("powrprof")
+    buf16 = ctypes.create_string_buffer(bytes(raw16), 16)
+    size = ctypes.c_uint32(0)
+    rc = p.PowerReadFriendlyName(None, ctypes.addressof(buf16), None, None,
+                                 None, ctypes.byref(size))
+    if rc not in (0, 234) or not size.value:      # 234 = ERROR_MORE_DATA
+        raise OSError("PowerReadFriendlyName rc=%d" % rc)
+    out = ctypes.create_string_buffer(size.value)
+    rc = p.PowerReadFriendlyName(None, ctypes.addressof(buf16), None, None,
+                                 ctypes.addressof(out), ctypes.byref(size))
+    if rc != 0:
+        raise OSError("PowerReadFriendlyName rc=%d" % rc)
+    return out.raw[:size.value].decode("utf-16-le").rstrip("\x00")
+
+
+def _pw_scheme():
+    """(GUID активної схеми живлення, її ім'я). Ім'я кешується за GUID."""
+    p = _pw_dll("powrprof")
+    pg = ctypes.c_void_p()
+    rc = p.PowerGetActiveScheme(None, ctypes.byref(pg))
+    if rc != 0 or not pg.value:
+        raise OSError("PowerGetActiveScheme rc=%d" % rc)
+    try:
+        raw = ctypes.string_at(pg.value, 16)
+    finally:
+        _pw_dll("kernel32").LocalFree(pg)
+    guid = _pw_guid_text(raw)
+    name = _pw_name_cache.get(guid)
+    if name is None:
+        try:
+            name = _pw_friendly(raw)
+        except Exception:
+            name = "?"
+        _pw_name_cache[guid] = name
+    return guid, name
+
+
+def _pw_overlay():
+    """Ефективний "режим живлення" Windows 10/11 (повзунок), GUID."""
+    fn = getattr(_pw_dll("powrprof"), "PowerGetEffectiveOverlayScheme", None)
+    if fn is None:
+        raise OSError("PowerGetEffectiveOverlayScheme not exported")
+    buf = ctypes.create_string_buffer(16)
+    rc = fn(ctypes.addressof(buf))
+    if rc != 0:
+        raise OSError("PowerGetEffectiveOverlayScheme hr=0x%x" % (rc & 0xffffffff))
+    return _pw_guid_text(buf.raw)
+
+
+def _pw_prio():
+    k = _pw_dll("kernel32")
+    pc = k.GetPriorityClass(k.GetCurrentProcess())
+    if not pc:
+        raise OSError("GetPriorityClass failed (%d)" % ctypes.get_last_error())
+    return _PRIO_NAMES.get(pc, "0x%x" % pc)
+
+
+def _pw_throttle():
+    """Стан PROCESS_POWER_THROTTLING цього процесу. ControlMask=0 означає
+    "керує система": ОС може тротлити процес автоматично, і цей виклик
+    цього не покаже (див. proc_cpu у рядку slow decode)."""
+    k = _pw_dll("kernel32")
+    st = _ProcessPowerThrottling()
+    st.Version = 1
+    if not k.GetProcessInformation(k.GetCurrentProcess(), 4,
+                                   ctypes.addressof(st), ctypes.sizeof(st)):
+        raise OSError("GetProcessInformation(PowerThrottling) failed (%d)"
+                      % ctypes.get_last_error())
+
+    def one(bit, label):
+        if not st.ControlMask & bit:
+            return "%s=system" % label
+        return "%s=%s" % (label, "on" if st.StateMask & bit else "off")
+    return "%s,%s(ctl=0x%x st=0x%x)" % (one(1, "exec_speed"),
+                                        one(4, "timer_res"),
+                                        st.ControlMask, st.StateMask)
+
+
+def _pw_mempri():
+    k = _pw_dll("kernel32")
+    mp = ctypes.c_uint32(0)
+    if not k.GetProcessInformation(k.GetCurrentProcess(), 0,
+                                   ctypes.addressof(mp), ctypes.sizeof(mp)):
+        raise OSError("GetProcessInformation(MemoryPriority) failed (%d)"
+                      % ctypes.get_last_error())
+    return str(mp.value)
+
+
+def _pw_try(fn):
+    try:
+        return fn()
+    except Exception as exc:
+        return "unavailable(%s)" % ((str(exc) or type(exc).__name__)[:60])
+
+
+class _ProcessMemoryCounters(ctypes.Structure):
+    """PROCESS_MEMORY_COUNTERS (psapi); читаємо лише WorkingSetSize і
+    PageFaultCount. psutil у venv немає - тому ctypes."""
+    _fields_ = [("cb", ctypes.c_uint32),
+                ("PageFaultCount", ctypes.c_uint32),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t)]
+
+
+def _mem_snap():
+    """(working set в байтах, лічильник page fault) цього процесу або None.
+    Лише читання; ніколи не кидає виняток. Page fault = і "м'які", і
+    справжні сторінки з диска: різниця за розпізнавання відділяє підкачку
+    моделі (десятки тисяч) від тротлінгу CPU (мало)."""
+    try:
+        k = _pw_dll("kernel32")
+        c = _ProcessMemoryCounters()
+        c.cb = ctypes.sizeof(c)
+        if not k.K32GetProcessMemoryInfo(k.GetCurrentProcess(),
+                                         ctypes.addressof(c), c.cb):
+            return None
+        return int(c.WorkingSetSize), int(c.PageFaultCount)
+    except Exception:
+        return None
+
+
+def _mem_txt(snap=None, prev_pf=None):
+    s = snap if snap is not None else _mem_snap()
+    if s is None:
+        return "mem ws=unavailable pf=unavailable"
+    txt = "mem ws=%dMB pf=%d" % (s[0] // 1048576, s[1])
+    if prev_pf is not None:
+        txt += "(+%d)" % (s[1] - prev_pf)
+    return txt
+
+
+def _power_fields():
+    """Усі проби. Повертає (dict рядків, ключ-кортеж для виявлення змін;
+    відсоток заряду в ключ не входить)."""
+    st = _pw_try(_pw_status)
+    sc = _pw_try(_pw_scheme)
+    ov = _pw_try(_pw_overlay)
+    pr = _pw_try(_pw_prio)
+    th = _pw_try(_pw_throttle)
+    mp = _pw_try(_pw_mempri)
+    f = {}
+    if isinstance(st, tuple):
+        f["src"], f["batt"], f["saver"] = st
+        key_st = (st[0], st[2])
+    else:
+        f["src"] = f["batt"] = f["saver"] = st
+        key_st = st
+    if isinstance(sc, tuple):
+        f["scheme"] = "%s(%s)" % sc
+        key_sc = sc[0]
+    else:
+        f["scheme"] = key_sc = sc
+    f["overlay"] = ov + "(%s)" % _OVERLAY_NAMES[ov.lower()] \
+        if isinstance(ov, str) and ov.lower() in _OVERLAY_NAMES else ov
+    f["prio"], f["throttle"], f["mempri"] = pr, th, mp
+    return f, (key_st, key_sc, ov, pr, th)
+
+
+def _power_ctx(fields=None):
+    f = fields if fields is not None else _power_fields()[0]
+    return ("pwr src=%s batt=%s saver=%s scheme=%s overlay=%s | proc prio=%s "
+            "throttle=%s mempri=%s"
+            % (f["src"], f["batt"], f["saver"], f["scheme"], f["overlay"],
+               f["prio"], f["throttle"], f["mempri"]))
+
+
+def _power_ctx_safe():
+    try:
+        return _power_ctx()
+    except Exception as exc:
+        return "pwr unavailable(%s)" % (str(exc) or type(exc).__name__)[:60]
+
+
+def _power_short():
+    """Короткий контекст живлення для рядків startup/ON (завжди, не лише при
+    DIAG=1): джерело, батарея, економія, ПЛАН (ім'я+GUID), РЕЖИМ (ім'я).
+    Не кидає винятків."""
+    try:
+        st = _pw_try(_pw_status)
+        sc = _pw_try(_pw_scheme)
+        ov = _pw_try(_pw_overlay)
+        src, batt, saver = st if isinstance(st, tuple) else (st, st, st)
+        plan = ("%s{%s}" % (sc[1], sc[0])) if isinstance(sc, tuple) else sc
+        mode = _OVERLAY_NAMES.get(ov.lower(), ov) if isinstance(ov, str) else ov
+        return ("pwr src=%s batt=%s saver=%s plan=%s mode=%s"
+                % (src, batt, saver, plan, mode))
+    except Exception as exc:
+        return "pwr unavailable(%s)" % (str(exc) or type(exc).__name__)[:60]
+
+
+def _cpu_name():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION"
+                            r"\System\CentralProcessor\0") as k:
+            return " ".join(str(winreg.QueryValueEx(
+                k, "ProcessorNameString")[0]).split())
+    except Exception as exc:
+        return "unavailable(%s)" % (str(exc) or type(exc).__name__)[:40]
+
+
+def _app_sha():
+    try:
+        return hashlib.sha256(
+            Path(__file__).resolve().read_bytes()).hexdigest()[:8]
+    except Exception as exc:
+        return "unavailable(%s)" % (str(exc) or type(exc).__name__)[:30]
+
+
+def _startup_ident():
+    """Хвіст рядка "Dictation starting": версія коду, CPU, живлення. Завжди
+    (не лише при DIAG=1). Префікс рядка не змінюється."""
+    try:
+        return (' | app_sha=%s cpu="%s" logical=%s | %s'
+                % (_app_sha(), _cpu_name(), os.cpu_count(), _power_short()))
+    except Exception:
+        return ""
+
+
+_session_n = [0]
+
+
+def _session_model():
+    """Ідентифікатор моделі для рядків ON/session: id@rev7 для локальної,
+    ім'я хмарної моделі інакше."""
+    if ENGINE == "local":
+        loc = _model_info.get("loc")
+        if loc and loc.get("rev"):
+            return "%s@%s" % (LOCAL_MODEL, loc["rev"][:7])
+        return LOCAL_MODEL + ("@loading" if _local["model"] is None
+                              and not _local["error"] else "")
+    return {"chat": CHAT_MODEL}.get(ENGINE, STT_MODEL)
+
+
+def _on_ident():
+    """Хвіст рядка "dictation ON": номер сесії, модель, живлення."""
+    try:
+        return (" | session=%d model=%s | %s"
+                % (_session_n[0], _session_model(), _power_short()))
+    except Exception:
+        return ""
+
+
+HB_POWER_FULL_EVERY = 12     # повний блок живлення в heartbeat: кожен 12-й (1 хв)
+
+
+def _hb_power_txt():
+    """Блок живлення для heartbeat: повний - при зміні ключа (джерело,
+    економія, схема, overlay, пріоритет, тротлінг), у перший heartbeat
+    процесу і кожен HB_POWER_FULL_EVERY-й; інакше коротка форма. Рядки
+    startup/ON завжди повні (_power_ctx_safe)."""
+    try:
+        fields, key = _power_fields()
+        full = (_dstate["hb_count"] % HB_POWER_FULL_EVERY == 0
+                or key != _dstate["hb_pw_key"])
+        _dstate["hb_pw_key"] = key
+        if full:
+            return _power_ctx(fields)
+        return ("pwr src=%s batt=%s saver=%s [short]"
+                % (fields["src"], fields["batt"], fields["saver"]))
+    except Exception as exc:
+        return "pwr unavailable(%s)" % (str(exc) or type(exc).__name__)[:60]
+
+
+def _diag_power_poll(now):
+    """Раз на 5 с (і при вимкненому диктуванні): змінилося живлення, схема,
+    режим тротлінгу чи пріоритет - один рядок. Замінює WM_POWERBROADCAST
+    (потребував би цикл повідомлень/хук - не додаємо)."""
+    if now < _dstate["pw_next"]:
+        return
+    _dstate["pw_next"] = now + 5.0
+    fields, key = _power_fields()
+    prev = _dstate["pw_key"]
+    _dstate["pw_key"] = key
+    if prev is not None and key != prev:
+        log("power change: %s -> %s" % (prev, key))
+        log("power now: %s" % _power_ctx(fields))
+
+
+def _diag_decode_done(seq, dur, t0, took, cut_at, cpu0, prev_end, mem0=None):
+    """Після розпізнавання фрази: запис етапів для рядка "stages" і, якщо
+    розпізнавання > 3 x медіани сесії, рядок "slow decode" з контекстом
+    живлення. Не кидає винятків (викликається з потоку розпізнавання)."""
+    try:
+        sess = list(_stats["took"])      # ця фраза туди ще не додана
+        basis, pool = "session", sess
+        if len(pool) < SLOW_MIN_SAMPLES:
+            basis, pool = "history", list(_took_hist)
+        base = (sorted(pool)[len(pool) // 2]
+                if len(pool) >= SLOW_MIN_SAMPLES else None)
+        slow = base is not None and took > SLOW_DECODE_FACTOR * base
+        vs = ("n/a" if base is None else "%.2fs(x%.1f,%s n=%d)"
+              % (base, took / max(base, 1e-9), basis, len(pool)))
+        cpu = time.process_time() - cpu0
+        mem1 = _mem_snap() if mem0 is not None else None
+        if mem0 is not None and mem1 is not None:
+            pf = "+%d" % (mem1[1] - mem0[1])
+            memrange = "ws=%d->%dMB pf=%s" % (mem0[0] // 1048576,
+                                              mem1[0] // 1048576, pf)
+        else:
+            pf = "n/a"
+            memrange = "ws=n/a pf=n/a"
+        if len(_stage) > 100:
+            _stage.clear()
+        _stage[seq] = (t0 - cut_at, took, _tl.lock_wait, _tl.run, cut_at,
+                       slow, vs, cpu, pf)
+        _took_hist.append(took)
+        if slow:
+            idle = ("n/a(first)" if not prev_end
+                    else "%.0fs" % max(0.0, t0 - prev_end))
+            log("slow decode: seq=%d decode=%.2fs > %gx median %.2fs (%s "
+                "n=%d) phrase=%.1fs idle_before=%s proc_cpu=%.2fs %s "
+                "engine=%s | %s"
+                % (seq, took, SLOW_DECODE_FACTOR, base, basis, len(pool),
+                   dur, idle, cpu, memrange, _last_engine[0],
+                   _power_ctx_safe()))
+    except Exception:
+        pass
+
+
+def _diag_on_begin():
+    """Під _state_lock, ДО відкриття потоку: скинути дані ON, спитати
+    пристрій за замовчуванням (ім'я, частота)."""
+    global _on, _cb_first
+    on = {"base": _ring_w, "cb0": _cb_count, "status0": _cb_status,
+          "hb_w": _ring_w, "hb_cb": _cb_count, "hb_status": _cb_status,
+          "cb_logged": False, "fs_logged": False, "nocb_warned": False,
+          "ev": None, "device": None, "default_sr": None, "dev_index": None,
+          "open_dur": None}
+    try:
+        dev = sd.query_devices(kind="input")
+        on["device"] = dev.get("name")
+        on["default_sr"] = dev.get("default_samplerate")
+        on["dev_index"] = dev.get("index")
+        try:
+            on["hostapi"] = sd.query_hostapis(dev["hostapi"])["name"]
+        except Exception as exc:
+            on["hostapi"] = "unavailable(%s)" % (str(exc) or "?")[:40]
+    except Exception as exc:
+        on["device_err"] = str(exc)
+    now = time.time()
+    on["t_open0"] = on["hb_t"] = on["ev_t"] = now
+    on["hb_next"] = now + HB_EVERY
+    _cb_first = 0.0
+    _on = on
+
+
+def _diag_on_log():
+    """Після "dictation ON": пристрій, частота, час відкриття потоку."""
+    on = _on
+    if on.get("device_err"):
+        log("ON: input device query failed: %s" % on["device_err"])
+    else:
+        log("ON: device=%r index=%s hostapi=%s default_sr=%s stream_sr=%d "
+            "open=%.3fs"
+            % (on["device"], on["dev_index"], on.get("hostapi"),
+               on["default_sr"], SAMPLE_RATE, on["open_dur"] or 0.0))
+    log("ON: %s" % _power_ctx_safe())
+    log("ON: %s" % _mem_txt())
+
+
+def _diag_stage_line(seq, chars, join_wait, paste_dur, t_end):
+    """Додатковий рядок до "phrase ...": етапи і chars=N. Не кидає винятків
+    (його викликає paster_worker, де виняток дав би звук помилки)."""
+    try:
+        ve = _voice_end.pop(seq, None)
+        st = _stage.pop(seq, None)
+        if st is None:
+            return
+        qwait, took, lock_wait, run, cut_at, slow, vs, cpu, pf = st
+        extra = ""
+        if lock_wait is not None and run is not None:
+            extra = " (lock_wait=%.2fs run=%.2fs)" % (lock_wait, run)
+        log("stages seq=%d chars=%d queue_wait=%.2fs decode=%.2fs%s "
+            "join_wait=%.2fs paste=%.2fs end_to_end=%.2fs slow=%d "
+            "vs_median=%s cpu=%.2fs pf=%s voice_to_paste=%s"
+            % (seq, chars, qwait, took, extra, join_wait, paste_dur,
+               t_end - cut_at, int(slow), vs, cpu, pf,
+               "-" if ve is None else "%.2fs" % (t_end - ve)))
+    except Exception:
+        pass
+
+
+def _mark_request(reason):
+    """Безпечно з будь-якого потоку (в т.ч. з потоку клавіатури): без IO."""
+    _mark_reasons.append((reason, time.time()))
+    _mark_ev.set()
+
+
+def _mark_hotkey():
+    _mark_request("hotkey")
+
+
+def _auto_mark(kind, detail, now):
+    """Авто-мітка з обмеженням ОКРЕМО для кожного виду (не частіше за раз
+    на AUTO_MARK_GAP). Придушення не мовчазне: один рядок на вид за вікно."""
+    last = _dstate["last_auto"].get(kind, 0.0)
+    if now - last < AUTO_MARK_GAP:
+        if now - _dstate["sup_log"].get(kind, 0.0) >= AUTO_MARK_GAP:
+            _dstate["sup_log"][kind] = now
+            log("auto-mark suppressed: %s (limit, last auto-mark %.0f s ago)"
+                % (kind, now - last))
+        return
+    _dstate["last_auto"][kind] = now
+    _dstate["sup_log"].pop(kind, None)
+    log("anomaly: %s" % detail)
+    _mark_request("auto:" + kind)
+
+
+def _diag_heartbeat(now, on):
+    w = _ring_w
+    seg, _first = _ring_read(on["hb_w"], w)
+    dt = max(1e-6, now - on["hb_t"])
+    cps = (_cb_count - on["hb_cb"]) / dt
+    status = _cb_status - on["hb_status"]
+    on["hb_w"], on["hb_t"] = w, now
+    on["hb_cb"], on["hb_status"] = _cb_count, _cb_status
+    thr = _gate["thr"]
+    floor = _gate["floor"]
+    sig = _sig_stats(seg)
+    if sig is None:
+        sigtxt = "no-audio"
+    else:
+        dc, rms, peak, zero = sig
+        br = _block_ac_rms(seg, BLOCK)
+        sp = br[br > (thr if thr else ABS_FLOOR)]
+        sp_rms = float(np.sqrt(np.mean(sp * sp))) if sp.size else 0.0
+        sigtxt = ("rms_ac=%.4f speech_rms=%.4f(%dblk) peak=%.3f dc=%+.4f "
+                  "zero=%.2f" % (rms, sp_rms, sp.size, peak, dc, zero))
+        if DIAG_ENVELOPE:
+            _envelope_write(now, seg)
+    pend = _oldest_age(_pending.values(), now)
+    dec = _oldest_age(_decoding.values(), now)
+    paste_t0 = _prog["paste_t0"]
+    ms = _mem_snap()
+    memtxt = _mem_txt(ms, _dstate["hb_pf"])
+    if ms is not None:
+        _dstate["hb_pf"] = ms[1]
+    line = ("hb: cb/s=%.1f status=%d | %s | floor=%s thr=%s gate=%s | "
+            "q audio=%d tx=%d out=%d pending=%d oldest_pending=%.1fs "
+            "decoding=%.1fs paste=%s | age cb=%s seg=%s disp=%s dec_end=%s "
+            "paste_end=%s | logfail=%d diagerr=%d/%d | %s | %s"
+            % (cps, status, sigtxt,
+               "-" if floor is None else "%.5f" % floor,
+               "-" if thr is None else "%.5f" % thr,
+               "speaking" if _gate["speaking"] else "closed",
+               _audio_q.qsize(), _tx_q.qsize(), _out_q.qsize(),
+               len(_pending), pend, dec,
+               "-" if not paste_t0 else "%.1fs" % (now - paste_t0),
+               _age(_cb_last, now), _age(_gate["t"], now),
+               _age(_prog["disp"], now), _age(_prog["dec_end"], now),
+               _age(_prog["paste_end"], now), _log_fail[0], _cb_err,
+               _dstate["tick_err"], memtxt, _hb_power_txt()))
+    _dstate["last_hb"] = line
+    _dstate["hb_count"] += 1
+    log(line)
+
+
+def _envelope_write(now, seg):
+    """Одне значення (дБ, RMS без DC) на 100 мс, рядок на heartbeat."""
+    try:
+        br = _block_ac_rms(seg, SAMPLE_RATE // 10)
+        if br.size == 0:
+            return
+        LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.fromtimestamp(now)
+        name = "envelope-%s.log" % stamp.strftime("%Y-%m-%d")
+        with open(LOGS_DIR / name, "a", encoding="utf-8") as fh:
+            fh.write("%s n=%d db: %s\n" % (
+                stamp.strftime("%H:%M:%S"), br.size,
+                " ".join(str(_db(v)) for v in br)))
+    except Exception:
+        _log_fail[0] += 1
+
+
+def _diag_anomalies(now, on):
+    w = _ring_w
+    sr = SAMPLE_RATE
+    have = w - on["base"]
+    # Кільце "свіже", лише якщо callback ще йдуть: інакше вікно заморожене
+    # на останніх секундах, і детектори 1-2 дали б хибну мітку (для цього
+    # випадку є детектор 0 "callbacks stopped").
+    fresh = bool(_cb_last) and now - _cb_last <= 1.0
+    # 1. гучний звук вище порога 2+ с, а фрази немає
+    thr = _gate["thr"]
+    events = _seq[0] + _stats["drop"]       # прийняті + відкинуті сегментом
+    if events != on["ev"]:
+        on["ev"], on["ev_t"] = events, now
+    if fresh and thr and have >= 2 * sr:
+        seg, _f = _ring_read(w - 2 * sr, w)
+        br = _block_ac_rms(seg, sr // 10)
+        loud = br.size >= 20 and float(np.mean(br > thr)) >= 0.8
+        gate_closed = (not _gate["speaking"]) or (now - _gate["t"] > 2.0)
+        if loud and gate_closed and now - on["ev_t"] >= 2.0:
+            _auto_mark("loud-no-phrase",
+                       "loud audio above the gate for >2 s, no phrase "
+                       "(thr=%.5f)" % thr, now)
+    # 2. більше 80% нульових семплів протягом 3 с
+    if fresh and have >= 3 * sr:
+        seg, _f = _ring_read(w - 3 * sr, w)
+        if seg.size and np.count_nonzero(seg == 0) / seg.size > 0.8:
+            _auto_mark("zeros", ">80% zero samples for 3 s", now)
+    # 3. розпізнавання триває довше 8 с
+    dec = _oldest_age(_decoding.values(), now)
+    if dec > 8.0:
+        _auto_mark("slow-decode", "a decode has been running %.1f s" % dec,
+                   now)
+
+
+def _diag_trigger():
+    """trigger-файл state/mark.trigger: чекаємо і коли диктування вимкнене."""
+    try:
+        st = os.stat(TRIGGER_FILE)
+    except FileNotFoundError:
+        _dstate["trig"] = None
+        return
+    key = (st.st_mtime_ns, st.st_size)
+    if key != _dstate["trig"]:
+        _dstate["trig"] = key
+        _mark_request("trigger-file")
+    try:
+        os.remove(TRIGGER_FILE)
+    except OSError:
+        pass                # зайнятий - key вже врахований, повтору не буде
+
+
+def _diag_lock_watch(now):
+    """Спостереження зі сторони: _state_lock тримають довго (відкриття
+    PortAudio-потоку зависло?) і "stream open pending N s". Роздільна
+    здатність - один тік (0.5 с)."""
+    if not _state_lock.locked():
+        _dstate["lock_seen"] = None
+        _dstate["lock_next"] = _dstate["open_next"] = 0.0
+        return
+    if _dstate["lock_seen"] is None:
+        _dstate["lock_seen"] = now
+    age = now - _dstate["lock_seen"]
+    if age > 5.0 and now >= _dstate["lock_next"]:
+        _dstate["lock_next"] = now + 30.0
+        log("WARNING _state_lock held for %.1fs+ (a toggle may be stuck in "
+            "stream open/close; mark to capture stacks)" % age)
+    on = _on
+    if (on and not _active and on.get("open_dur") is None
+            and "t_open0" in on and now - on["t_open0"] > 3.0
+            and now >= _dstate["open_next"]):
+        _dstate["open_next"] = now + 5.0
+        log("WARNING ON: stream open pending %.1fs (state lock held)"
+            % (now - on["t_open0"]))
+
+
+def _diag_on_checks(now, on):
+    if not on["cb_logged"]:
+        if _cb_first:
+            on["cb_logged"] = True
+            log("ON: first audio callback %.3fs after open started"
+                % (_cb_first - on["t_open0"]))
+        elif now - on["t_open0"] > 3.0 and not on["nocb_warned"]:
+            on["nocb_warned"] = True
+            log("WARNING ON: no audio callback %.1fs after the stream "
+                "was opened" % (now - on["t_open0"]))
+            _auto_mark("no-callbacks", "no audio callback %.1f s after the "
+                       "stream was opened" % (now - on["t_open0"]), now)
+    if not on["fs_logged"] and _ring_w - on["base"] >= SAMPLE_RATE:
+        on["fs_logged"] = True
+        seg, _f = _ring_read(on["base"], on["base"] + SAMPLE_RATE)
+        sig = _sig_stats(seg)
+        if sig:
+            log("ON: first 1.0s zero=%.2f dc=%+.4f ac_rms=%.4f peak=%.3f"
+                % (sig[3], sig[0], sig[1], sig[2]))
+
+
+def _diag_cb_watch(now, on):
+    """Детектор 0: callback не приходять >2 с, поки диктування ON - ознака
+    "живий, але глухий" (потік помер або пристрій змінився). Рядок у лог
+    без обмеження частоти: на початок епізоду, раз на 30 с поки триває, і
+    коли callback повернулися; авто-мітка - з лімітом виду."""
+    if not _cb_first:
+        return
+    age = now - _cb_last
+    if age > 2.0:
+        if _dstate["cb_stalled"] is None:
+            _dstate["cb_stalled"] = now - age
+            _dstate["cb_next_log"] = now + 30.0
+            log("WARNING callbacks stopped: no audio callback for %.1fs "
+                "while dictation is ON" % age)
+            _auto_mark("callbacks-stopped",
+                       "no audio callback for %.1f s while ON" % age, now)
+        elif now >= _dstate["cb_next_log"]:
+            _dstate["cb_next_log"] = now + 30.0
+            log("WARNING callbacks still stopped: %.0fs without audio "
+                "callbacks" % age)
+    elif _dstate["cb_stalled"] is not None:
+        log("callbacks resumed after %.1fs" % (now - _dstate["cb_stalled"]))
+        _dstate["cb_stalled"] = None
+
+
+def _diag_guard(fn, *args):
+    """Кожна частина тіку незалежна: збій одного не вимикає решту."""
+    try:
+        fn(*args)
+    except Exception as exc:
+        _diag_tick_error(exc)
+
+
+def _diag_tick():
+    """Раз на ~0.5 с з власного потоку diag-tick. Не з callback, не з
+    сегментера і не з idle_watchdog: повільний запис у лог не затримує
+    автовимкнення."""
+    now = time.time()
+    # Тік зазвичай раз на 0.5 с. Довга пауза = сон/відновлення системи або
+    # завислий процес (повідомлень WM_POWERBROADCAST не ловимо).
+    last = _dstate["last_tick"]
+    _dstate["last_tick"] = now
+    if last and now - last > 5.0:
+        log("gap: diag tick did not run for %.1fs (system sleep/resume "
+            "or a stalled process) | %s" % (now - last, _power_ctx_safe()))
+    _diag_guard(_diag_power_poll, now)
+    _diag_guard(_diag_trigger)
+    _diag_guard(_diag_lock_watch, now)
+    if not _active or not _on:
+        _dstate["cb_stalled"] = None
+        return
+    on = _on
+    _diag_guard(_diag_on_checks, now, on)
+    _diag_guard(_diag_cb_watch, now, on)
+    if now >= on["hb_next"]:
+        on["hb_next"] = now + HB_EVERY
+        _diag_guard(_diag_heartbeat, now, on)
+    _diag_guard(_diag_anomalies, now, on)
+
+
+def _diag_loop():
+    while True:
+        time.sleep(0.5)
+        try:
+            _diag_tick()
+        except Exception as exc:
+            _diag_tick_error(exc)
+
+
+def _diag_tick_error(exc):
+    _dstate["tick_err"] += 1
+    if _dstate["tick_err"] <= 3:
+        log("WARNING diagnostics tick failed: %s" % exc)
+        log(traceback.format_exc().rstrip())
+
+
+def _all_stacks():
+    names = {t.ident: t.name for t in threading.enumerate()}
+    out = []
+    for ident, frame in sys._current_frames().items():
+        out.append("--- thread %s (id %s) ---\n%s"
+                   % (names.get(ident, "?"), ident,
+                      "".join(traceback.format_stack(frame))))
+    return "\n".join(out)
+
+
+def _diag_state_dict(reasons, now):
+    on = dict(_on)
+    stage_ages = {k: (round(now - v, 2) if v else None)
+                  for k, v in (("callback", _cb_last),
+                               ("segmenter", _gate["t"]),
+                               ("dispatch", _prog["disp"]),
+                               ("decode_start", _prog["dec_start"]),
+                               ("decode_end", _prog["dec_end"]),
+                               ("paste_start", _prog["paste_t0"]),
+                               ("paste_end", _prog["paste_end"]))}
+    return {
+        "reasons": [r for r, _t in reasons],
+        "time": datetime.fromtimestamp(now).isoformat(timespec="seconds"),
+        "pid": os.getpid(), "active": _active,
+        "callbacks": _cb_count, "callback_status_flags": _cb_status,
+        "callback_diag_errors": _cb_err,
+        "ring_total_samples": _ring_w, "ring_sample_rate": SAMPLE_RATE,
+        "since_last_callback_s": (round(now - _cb_last, 2)
+                                  if _cb_last else None),
+        "queues": {"audio": _audio_q.qsize(), "tx": _tx_q.qsize(),
+                   "out": _out_q.qsize(), "pending_futures": len(_pending)},
+        "oldest_pending_age_s": round(_oldest_age(_pending.values(), now), 2),
+        "decode_in_progress_age_s": round(
+            _oldest_age(_decoding.values(), now), 2),
+        "paste_in_progress": (_pasting.is_set()),
+        "paste_age_s": (round(now - _prog["paste_t0"], 2)
+                        if _prog["paste_t0"] else None),
+        "stage_ages_s": stage_ages,
+        "gate": dict(_gate), "on": on, "last_heartbeat": _dstate["last_hb"],
+        "power": _power_ctx_safe(), "memory": _mem_txt(),
+        "phrase_seq": _seq[0], "session_stats_ok_drop": [
+            _stats["ok"], _stats["drop"]],
+        "log_write_failures": _log_fail[0],
+        "marks_written": _marks_written[0],
+        "settings": {k: globals().get(k) for k in _SETTINGS_SHOWN},
+        "threads": [{"name": t.name, "alive": t.is_alive(),
+                     "daemon": t.daemon} for t in threading.enumerate()],
+    }
+
+
+def _write_mark(reasons):
+    """Потік-писар. Спочатку знімок кільця (щоб він був ближче до моменту),
+    потім усе інше. Каталог: logs/marks/<ГГГГ-ММ-ДД_ГГ-ХХ-СС>[_auto]/.
+    Звук (audio.wav) пишеться лише коли диктування ON (інакше в кільці
+    лишився б старий хвіст попереднього ON) і, для авто-міток, лише при
+    AUTO_MARK_AUDIO=1. Помилка запису прибирає недописаний каталог."""
+    manual = any(not r.startswith("auto:") for r, _t in reasons)
+    if not _active:
+        audio_note = "dictation OFF"
+    elif not manual and not AUTO_MARK_AUDIO:
+        audio_note = "auto-mark, AUTO_MARK_AUDIO=0"
+    else:
+        audio_note = ""
+    snap = None
+    if not audio_note:
+        # на один блок від найстарішого краю: там запис callback міг бути
+        # в польоті під час копіювання
+        snap, _first = _ring_read(
+            max(_ring_w - RING_N + BLOCK, _on.get("base", 0)), _ring_w)
+    now = time.time()
+    state = _diag_state_dict(reasons, now)
+    state["kind"] = "manual" if manual else "auto"
+    state["audio"] = ("written" if snap is not None
+                      else "not written (%s)" % audio_note)
+    state["audio_age_s"] = (round(now - _cb_last, 2) if _cb_last else None)
+    stacks = _all_stacks()
+    stamp = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime(reasons[0][1]))
+    d = MARKS_DIR / (stamp if manual else stamp + "_auto")
+    root, n = d, 1
+    while d.exists():
+        n += 1
+        d = Path("%s_%d" % (root, n))
+    try:
+        d.mkdir(parents=True)
+        if snap is not None:
+            with wave.open(str(d / "audio.wav"), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(SAMPLE_RATE)
+                wf.writeframes(snap.tobytes())
+        state["audio_seconds"] = (round(snap.size / float(SAMPLE_RATE), 2)
+                                  if snap is not None else 0.0)
+        (d / "state.json").write_text(
+            json.dumps(state, indent=1, ensure_ascii=False, default=str),
+            encoding="utf-8")
+        (d / "stacks.txt").write_text(stacks, encoding="utf-8")
+    except Exception:
+        shutil.rmtree(d, ignore_errors=True)    # без недописаних каталогів
+        raise
+    _marks_written[0] += 1
+    try:
+        _dstate["last_mark"] = (d.name, state["kind"], now)
+    except Exception:
+        pass
+    log("mark: %s -> logs/marks/%s (%s)"
+        % (",".join(r for r, _t in reasons), d.name,
+           ("audio %.1fs" % (snap.size / float(SAMPLE_RATE)))
+           if snap is not None
+           else "no audio: %s, state and stacks only" % audio_note))
+    try:
+        _prune_marks()
+    except Exception as exc:
+        log("WARNING mark prune failed: %s" % exc)
+
+
+def _prune_marks():
+    """Ротація: ручні мітки - MARK_KEEP найновіших, авто-мітки (_auto) -
+    AUTO_MARK_KEEP найновіших, окремо; старші за MARK_DAYS прибираються.
+    Чіпає лише каталоги з іменем-міткою часу в logs/marks/."""
+    if MARKS_DIR.is_dir():
+        dirs = sorted(p for p in MARKS_DIR.iterdir()
+                      if p.is_dir() and _MARK_RX.match(p.name))
+        cutoff = time.time() - MARK_DAYS * 86400.0
+        keep = {"manual": [], "auto": []}
+        for p in dirs:
+            try:
+                old = MARK_DAYS > 0 and p.stat().st_mtime < cutoff
+            except OSError:
+                continue
+            if old:
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                keep["auto" if "_auto" in p.name else "manual"].append(p)
+        for kind, budget in (("manual", MARK_KEEP), ("auto", AUTO_MARK_KEEP)):
+            for p in keep[kind][:max(0, len(keep[kind]) - budget)]:
+                shutil.rmtree(p, ignore_errors=True)
+    if LOGS_DIR.is_dir() and MARK_DAYS > 0:
+        cutoff = time.time() - MARK_DAYS * 86400.0
+        for p in LOGS_DIR.glob("envelope-*.log"):
+            try:
+                if p.stat().st_mtime < cutoff:
+                    p.unlink()
+            except OSError:
+                pass
+
+
+def _mark_worker():
+    try:
+        _prune_marks()
+    except Exception as exc:
+        log("WARNING mark prune failed: %s" % exc)
+    while True:
+        _mark_ev.wait()
+        _mark_ev.clear()
+        reasons = []
+        while True:
+            try:
+                reasons.append(_mark_reasons.popleft())
+            except IndexError:
+                break
+        if not reasons:
+            continue
+        cls = ("manual" if any(not r.startswith("auto:") for r, _t in reasons)
+               else "auto")
+        if time.time() - _mark_last[cls] < 3.0:
+            # повтор клавіші / дубль джерел: один дамп. Авто-мітка не
+            # з'їдає вікно ручної і навпаки.
+            log("mark: repeated %s request within 3 s ignored" % cls)
+            continue
+        try:
+            _write_mark(reasons)
+        except Exception as exc:
+            log("ERROR mark failed (partial directory removed): %s" % exc)
+            log(traceback.format_exc().rstrip())
+        finally:
+            _mark_last[cls] = time.time()    # і при збої: без шторму повторів
+
+
+def _excepthook(tp, val, tb):
+    if issubclass(tp, KeyboardInterrupt):
+        try:
+            sys.__excepthook__(tp, val, tb)     # під pythonw stderr = None
+        except Exception:
+            pass
+        return
+    log("ERROR uncaught exception: %s"
+        % "".join(traceback.format_exception(tp, val, tb)).rstrip())
+
+
+def _thread_excepthook(args):
+    if args.exc_type is SystemExit:
+        return
+    name = args.thread.name if args.thread else "?"
+    log("ERROR uncaught exception in thread %s: %s" % (
+        name, "".join(traceback.format_exception(
+            args.exc_type, args.exc_value, args.exc_traceback)).rstrip()))
+
+
+def _diag_startup():
+    """Після перевірки єдиного екземпляра: каталоги, faulthandler у справжній
+    файл (відкритий назавжди), excepthook'и, банер, потік-писар міток."""
+    global _fh_file
+    if not DIAG:
+        return
+    for d in (MARKS_DIR, STATE_DIR):
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            log("WARNING diagnostics dir %s: %s" % (d, exc))
+    try:
+        _fh_file = open(LOGS_DIR / "faulthandler.log", "a", encoding="utf-8")
+        _fh_file.write("--- %s pid=%d start ---\n"
+                       % (datetime.now().isoformat(timespec="seconds"),
+                          os.getpid()))
+        _fh_file.flush()
+        faulthandler.enable(file=_fh_file, all_threads=True)
+    except Exception as exc:
+        log("WARNING faulthandler: %s" % exc)
+    sys.excepthook = _excepthook
+    threading.excepthook = _thread_excepthook
+    log("startup: date=%s pid=%d ppid=%d exe=%s python=%s"
+        % (datetime.now().isoformat(timespec="seconds"), os.getpid(),
+           os.getppid(), sys.executable, sys.version.split()[0]))
+    log("diagnostics: heartbeat=%.0fs ring=%ds envelope=%d mark_hotkey=%r "
+        "mark_keep=%d auto_mark_keep=%d auto_mark_audio=%d mark_days=%g "
+        "logs=%s"
+        % (HB_EVERY, RING_N // SAMPLE_RATE, int(DIAG_ENVELOPE),
+           MARK_HOTKEY, MARK_KEEP, AUTO_MARK_KEEP, int(AUTO_MARK_AUDIO),
+           MARK_DAYS, LOGS_DIR))
+    log("startup: %s" % _power_ctx_safe())
+    threading.Thread(target=_mark_worker, name="mark-writer",
+                     daemon=True).start()
+    # власний потік: повільний запис у лог / збій діагностики не торкається
+    # idle_watchdog (автовимкнення мікрофона)
+    threading.Thread(target=_diag_loop, name="diag-tick",
+                     daemon=True).start()
+
+
+# --- tray status file: writer thread "ctl" (Phase A of the tray) -----------
+# Writes state/heartbeat.json every STATUS_PERIOD s and at once when active /
+# phase / engine state / marks / error changes. Own daemon thread: it must not
+# run inside idle_watchdog (microphone auto-off) or diag-tick (DIAG only, IO and
+# power probes). Reads globals lock-free (GIL); never takes _state_lock.
+_hb_seq = [0]
+_hb_fail = [0]
+_ctime_cache = []
+
+
+def _note_err(kind):
+    try:
+        _last_err["kind"] = kind
+        _last_err["t"] = time.time()
+    except Exception:
+        pass
+
+
+def _proc_ctime():
+    """Creation time of this process (FILETIME, 100 ns since 1601) or None.
+    Private WinDLL with prototypes: the shared windll objects stay untouched."""
+    try:
+        from ctypes import wintypes
+
+        class _FT(ctypes.Structure):
+            _fields_ = [("lo", wintypes.DWORD), ("hi", wintypes.DWORD)]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.GetProcessTimes.restype = wintypes.BOOL
+        k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + \
+            [ctypes.POINTER(_FT)] * 4
+        c, e, k, u = _FT(), _FT(), _FT(), _FT()
+        if not k32.GetProcessTimes(k32.GetCurrentProcess(), ctypes.byref(c),
+                                   ctypes.byref(e), ctypes.byref(k),
+                                   ctypes.byref(u)):
+            return None
+        return (int(c.hi) << 32) | int(c.lo)
+    except Exception:
+        return None
+
+
+def _hb_part(fn):
+    try:
+        return fn()
+    except Exception:
+        return None
+
+
+def _hb_age(t, now):
+    return round(now - t, 2) if t else None
+
+
+def _hb_engine():
+    err = _local["error"]
+    if ENGINE == "local":
+        if _local["model"] is not None:
+            st = "ready"
+        elif isinstance(err, _ModelMissing):
+            st = "missing"
+        elif err:
+            st = "failed"
+        else:
+            st = "loading"
+        mid = LOCAL_MODEL
+    else:
+        st = "cloud"
+        mid = {"chat": CHAT_MODEL}.get(ENGINE, STT_MODEL)
+    loc = _model_info.get("loc") or {}
+    return {"kind": ENGINE, "id": mid, "quant": LOCAL_QUANT,
+            "rev": (loc.get("rev") or "")[:7] or None, "state": st,
+            "error": (str(err)[:200] if err and ENGINE == "local" else None),
+            "source": _model_source(), "fallback": bool(LOCAL_FALLBACK)}
+
+
+def _hb_audio(now):
+    cb_age = (round(now - _cb_last, 2)
+              if (_active and DIAG and _cb_first) else None)
+    return {"cb_age_s": cb_age,
+            "cb_stalled_s": cb_age if (cb_age is not None and cb_age > 2.0)
+            else None,
+            "no_cb_after_open": bool(
+                _active and DIAG and not _cb_first
+                and now - _on.get("t_open0", now) > 3.0)}
+
+
+def _hb_stages(now, cb_age):
+    return {"segmenter": _hb_age(_gate["t"], now),
+            "dispatch": _hb_age(_prog["disp"], now),
+            "decode_start": _hb_age(_prog["dec_start"], now),
+            "decode_end": _hb_age(_prog["dec_end"], now),
+            "paste_start": _hb_age(_prog["paste_t0"], now),
+            "paste_end": _hb_age(_prog["paste_end"], now),
+            "watchdog": _hb_age(_wd_tick[0], now),
+            "diag_tick": _hb_age(_dstate.get("last_tick"), now),
+            "callback": cb_age}
+
+
+def _hb_threads():
+    names = [t.name for t in threading.enumerate()]
+
+    def has(target):
+        return any(n.endswith("(%s)" % target) for n in names)
+
+    return {"segmenter": has("segmenter_worker"),
+            "dispatcher": has("dispatcher_worker"),
+            "paster": has("paster_worker"),
+            "watchdog": has("idle_watchdog"),
+            "diag_tick": ("diag-tick" in names) if DIAG else None,
+            "mark_writer": ("mark-writer" in names) if DIAG else None,
+            "ctl": "ctl" in names}
+
+
+def _hb_marks(now):
+    lm = _dstate.get("last_mark")
+    return {"written": _marks_written[0],
+            "last": lm[0] if lm else None,
+            "last_kind": lm[1] if lm else None,
+            "last_age_s": round(now - lm[2], 1) if lm else None}
+
+
+def _hb_dict(now):
+    """The status object (pure: reads globals, returns a dict, no IO).
+    Each sub-block is isolated: a failing probe gives null for that key."""
+    if not _ctime_cache:
+        _ctime_cache.append(_proc_ctime())
+    audio = _hb_part(lambda: _hb_audio(now))
+    cb_age = audio["cb_age_s"] if audio else None
+    err = _last_err
+    return {
+        "v": 1, "caps": [], "seq": _hb_seq[0], "ts": round(now, 3),
+        "period_s": STATUS_PERIOD,
+        "pid": os.getpid(), "ppid": os.getppid(), "ctime": _ctime_cache[0],
+        "exe": sys.executable, "app_sha": _hb_part(_app_sha),
+        "launcher": _launcher, "phase": _phase[0],
+        "active": bool(_active), "stream": _stream is not None,
+        "state_lock_held": _hb_part(_state_lock.locked),
+        "engine": _hb_part(_hb_engine),
+        "diag": {"on": bool(DIAG), "envelope": bool(DIAG_ENVELOPE)},
+        "audio": audio,
+        "stages": _hb_part(lambda: _hb_stages(now, cb_age)),
+        "threads": _hb_part(_hb_threads),
+        "pipeline": _hb_part(lambda: {
+            "pending": len(_pending),
+            "decoding_s": round(_oldest_age(_decoding.values(), now), 2),
+            "pasting": _pasting.is_set(),
+            "idle_left_s": (round(IDLE_OFF - (now - _last_voice[0]), 1)
+                            if (_active and IDLE_OFF > 0) else None),
+            "session": _session_n[0], "phrases": _seq[0]}),
+        "hook_age_s": _hb_age(_hook_last[0], now),
+        "hotkeys": _hb_part(lambda: {k: (list(v) if isinstance(v, list) else v)
+                                     for k, v in _hotkeys.items()}),
+        "forced_lang": _forced_lang[0] or "",
+        "error": {"kind": err["kind"],
+                  "age_s": (round(now - err["t"], 1)
+                            if err["kind"] else None)},
+        "marks": _hb_part(lambda: _hb_marks(now)),
+        "log_fail": _log_fail[0], "hb_fail": _hb_fail[0],
+    }
+
+
+def _hb_path():
+    # follows STATE_DIR (tests redirect it); HEARTBEAT_FILE is the real name
+    return (HEARTBEAT_FILE if HEARTBEAT_FILE.parent == STATE_DIR
+            else STATE_DIR / HEARTBEAT_FILE.name)
+
+
+def _hb_write(d):
+    """tmp + os.replace; two retries after 50 ms; raises OSError after that
+    (the caller counts it). ensure_ascii=True: a lone surrogate in a path or
+    error text can never break the write."""
+    data = json.dumps(d, ensure_ascii=True, separators=(",", ":"))
+    last = None
+    for attempt in range(3):
+        try:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            f = _hb_path()
+            tmp = f.with_name(f.name + ".tmp")
+            tmp.write_text(data, encoding="utf-8")
+            os.replace(tmp, f)
+            return
+        except OSError as exc:
+            last = exc
+            if attempt < 2:
+                time.sleep(0.05)
+    raise last
+
+
+def _hb_fail_note(exc):
+    _hb_fail[0] += 1
+    n = _hb_fail[0]
+    if n == 1 or n % 100 == 0:
+        try:
+            log("WARNING heartbeat write failed (n=%d): %s" % (n, exc))
+        except Exception:
+            pass
+
+
+def _ctl_loop():
+    if _STATUS_PERIOD_BAD is not None:
+        log("WARNING STATUS_PERIOD=%r invalid (0.5..30) - using 2" % (
+            _STATUS_PERIOD_BAD,))
+    log("status file: %s every %.1f s (thread ctl)" % (_hb_path(),
+                                                      STATUS_PERIOD))
+    last_w, last_key = 0.0, None
+    while True:
+        time.sleep(0.5)
+        try:
+            now = time.time()
+            eng = _hb_part(_hb_engine)
+            key = (_active, _phase[0], eng and eng["state"],
+                   _marks_written[0], _last_err["kind"])
+            if now - last_w < STATUS_PERIOD and key == last_key:
+                continue
+            last_w, last_key = now, key
+            _hb_seq[0] += 1
+            _hb_write(_hb_dict(now))
+        except Exception as exc:
+            _hb_fail_note(exc)
 
 
 def join_previous(text):
@@ -714,11 +2361,23 @@ def _do_transcribe(item):
     loud = np.clip(audio * gain, -1.0, 1.0)
     data = wav_bytes(loud)
     t0 = time.time()
-    text = transcribe(data)
+    _tl.lock_wait = _tl.run = None
+    _decoding[seq] = t0
+    prev_end = _prog["dec_end"]     # діагностика: коли закінчилось попереднє
+    cpu0 = time.process_time()      # діагностика: CPU процесу до розпізнавання
+    mem0 = _mem_snap() if DIAG else None    # діагностика: working set / faults
+    _prog["dec_start"] = t0
+    try:
+        text = transcribe(data)
+    finally:
+        _decoding.pop(seq, None)
+        _prog["dec_end"] = time.time()
     took = time.time() - t0
     log("phrase %.1fs peak=%.4f gain=x%.1f %s=%.2fs lang=%s -> %s"
         % (dur, peak, gain, _last_engine[0], took, _last_lang[0],
            text or "(empty)"))
+    if DIAG:
+        _diag_decode_done(seq, dur, t0, took, cut_at, cpu0, prev_end, mem0)
     _stats["ok"] += 1
     _stats["took"].append(took)
     _stats["peak"].append(peak)
@@ -757,7 +2416,9 @@ def dispatcher_worker():
             _out_q.put(None)
             continue
         ui("work", "... розпізнаю")
-        _out_q.put(pool.submit(_do_transcribe, item))
+        fut = pool.submit(_do_transcribe, item)
+        _pending[fut] = _prog["disp"] = time.time()
+        _out_q.put(fut)
 
 
 def paster_worker():
@@ -774,9 +2435,11 @@ def paster_worker():
             text, data, seq, cut_at = fut.result()
             # Чекаємо, поки стане ясно: пауза на подумати чи кінець речення.
             # Розпізнавання вже відбулося, тож зазвичай чекати нема чого.
+            t_join0 = time.time()
             wait = cut_at + JOIN_WINDOW - time.time()
             if wait > 0:
                 time.sleep(min(wait, JOIN_WINDOW))
+            join_wait = time.time() - t_join0
             with _cont_lock:
                 continues = _cont.pop(seq, False)
             if text:
@@ -785,25 +2448,42 @@ def paster_worker():
                 if continues:
                     text = join_previous(text)
                 archive(data, text)
+                _prog["paste_t0"] = t_paste0 = time.time()
                 try:
-                    paste(text if first else " " + text)
+                    try:
+                        paste(text if first else " " + text)
+                    finally:
+                        t_paste1 = _prog["paste_end"] = time.time()
+                        _prog["paste_t0"] = 0.0
                 except Exception as exc:
                     # Текст уже розпізнано - не губити його мовчки.
                     log("ERROR paste failed (%s), text was: %s" % (exc, text))
+                    _note_err("paste")
                     ui("error", "не вдалося вставити - буфер зайнятий")
                     beep("error")
                     time.sleep(0.5)
                     continue
                 first = False
+                _last_err["kind"] = None
                 joining[0] = continues
+                if DIAG:
+                    _diag_stage_line(seq, len(text), join_wait,
+                                     t_paste1 - t_paste0, t_paste1)
+            elif DIAG:
+                _diag_stage_line(seq, 0, join_wait, 0.0, time.time())
         except Exception as exc:
             log("ERROR transcribe: %s" % exc)
+            _note_err("asr")
             ui("error", "помилка розпізнавання")
             beep("error")
             time.sleep(1.0)
         finally:
+            _pending.pop(fut, None)
             if _active and _out_q.empty():
                 ui("idle", "* диктування")
+
+
+_voice_end = {}     # seq -> time of the last voiced block (U2)
 
 
 def segmenter_worker():
@@ -816,6 +2496,7 @@ def segmenter_worker():
     voiced_sec = 0.0
     silence = 0.0
     speaking = False
+    last_voiced_t = 0.0
 
     def flush():
         nonlocal phrase, speaking, silence, voiced, voiced_sec
@@ -840,6 +2521,9 @@ def segmenter_worker():
                     % (voiced_sec, dur, peak))
             else:
                 _seq[0] += 1
+                if len(_voice_end) > 200:
+                    _voice_end.clear()
+                _voice_end[_seq[0]] = last_voiced_t
                 _last_voice[0] = time.time()
                 last[0] = (_seq[0], time.time())
                 _tx_q.put((audio, dur, peak, voiced_sec, _seq[0],
@@ -856,7 +2540,11 @@ def segmenter_worker():
             flush()
             floor[0] = None
             preroll.clear()
+            _gate["speaking"] = False       # діагностика
+            _gate["thr"] = _gate["floor"] = None
             continue
+        _gate["t"] = time.time()            # діагностика: сегментер живий
+        _gate["speaking"] = speaking
         rms = float(np.sqrt(np.mean(block ** 2)))
         # Рівень шуму має падати швидко і зростати майже ніколи. Інакше
         # довга гучна мова сама задирає поріг, і короткі слова після неї
@@ -869,12 +2557,15 @@ def segmenter_worker():
         else:
             floor[0] = 0.9995 * floor[0] + 0.0005 * rms
         thr = max(ABS_FLOOR, floor[0] * SNR_FACTOR)
+        _gate["floor"] = floor[0]           # діагностика
+        _gate["thr"] = thr
         if not speaking:
             preroll.append(block)
             if rms > thr:
                 voiced += 1
                 if voiced >= 2:
                     speaking = True
+                    last_voiced_t = time.time()
                     # Мова поновилася швидко після попередньої фрази -
                     # значить то була пауза на подумати, а не крапка.
                     if last[0] and time.time() - last[0][1] < JOIN_WINDOW:
@@ -892,6 +2583,7 @@ def segmenter_worker():
             if rms > thr:
                 silence = 0.0
                 voiced_sec += BLOCK_SEC
+                last_voiced_t = time.time()
             else:
                 silence += BLOCK_SEC
             dur = len(phrase) * BLOCK_SEC
@@ -907,6 +2599,7 @@ def idle_watchdog():
     warned = [False]
     while True:
         time.sleep(0.5)
+        _wd_tick[0] = time.time()
         if not _active or IDLE_OFF <= 0:
             warned[0] = False
             continue
@@ -932,20 +2625,36 @@ def start_dictation():
     with _state_lock:
         if _active:
             return
+        if DIAG:
+            try:
+                _diag_on_begin()
+            except Exception as exc:
+                log("WARNING diagnostics ON: %s" % exc)
         try:
             _stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=CHANNELS,
                                      blocksize=BLOCK, callback=audio_callback)
             _stream.start()
+            t_started = time.time()
         except Exception as exc:
             log("ERROR microphone: %s" % exc)
+            _note_err("mic")
             ui("error", "нет микрофона")
             beep("error")
             _stream = None
             return
+        if DIAG and _on:
+            _on["open_dur"] = t_started - _on["t_open0"]
         _active = True
+        _last_err["kind"] = None
     _last_voice[0] = time.time()
     _quiet_run[0] = 0
-    log("dictation ON")
+    _session_n[0] += 1
+    log("dictation ON" + _on_ident())
+    if DIAG and _on:
+        try:
+            _diag_on_log()
+        except Exception:
+            pass
     beep("on")
     ui("idle", "* диктування увімкнено")
 
@@ -960,10 +2669,12 @@ def _log_session_summary():
             peak = sorted(s["peak"]) or [0.0]
             drop_pct = 100.0 * s["drop"] / max(1, s["ok"] + s["drop"])
             log("session: %d phrases, %d dropped (%.0f%%), %s median %.2fs "
-                "p95 %.2fs max %.2fs, voice peak median %.3f"
+                "p95 %.2fs max %.2fs, voice peak median %.3f model=%s"
                 % (s["ok"], s["drop"], drop_pct, _last_engine[0],
                    took[len(took) // 2], took[int(len(took) * 0.95)],
-                   took[-1], peak[len(peak) // 2]))
+                   took[-1], peak[len(peak) // 2],
+                   _session_model() if _last_engine[0] == "local"
+                   else STT_MODEL))
             if peak[len(peak) // 2] < 0.03:
                 log("session: voice is quiet - check the Windows input level")
     except Exception:
@@ -1014,7 +2725,7 @@ def _flip_lock(vk):
 def make_toggle(combo):
     vk = LOCK_KEYS.get(combo.strip().lower())
     if vk is None:
-        return toggle
+        return lambda: toggle("hotkey:" + combo)
 
     def cb():
         now = time.time()
@@ -1022,7 +2733,7 @@ def make_toggle(combo):
             return
         _lock_guard[0] = now + 0.8
         threading.Timer(0.05, _flip_lock, args=(vk,)).start()
-        toggle()
+        toggle("hotkey:" + combo)
 
     return cb
 
@@ -1061,6 +2772,7 @@ def install_double_tap(key):
     watched = names.get(key, (key,))
 
     def handler(event):
+        _hook_last[0] = time.time()
         try:
             _handle(event)
         except Exception as exc:
@@ -1090,14 +2802,23 @@ def install_double_tap(key):
             now = time.time()
             if 0.0 < now - _tap["last"] < TAP_GAP:
                 _tap["last"] = 0.0
-                toggle()
+                toggle("double-tap:" + key)
             else:
                 _tap["last"] = now
 
     keyboard.hook(handler)
 
 
-def toggle():
+_toggle_last = [0.0, ""]
+
+
+def toggle(source="?"):
+    now = time.time()
+    if now - _toggle_last[0] < 0.3:
+        log("toggle ignored: %s within 0.3 s of %s" % (source, _toggle_last[1]))
+        return
+    _toggle_last[0], _toggle_last[1] = now, source
+    log("toggle: %s -> %s" % (source, "off" if _active else "on"))
     if _active:
         threading.Thread(target=stop_dictation, daemon=True).start()
     else:
@@ -1121,19 +2842,57 @@ def _single_instance():
     return True
 
 
+def _scan_codes(combo):
+    """Set of scan-code tuples the keyboard library will match for this combo
+    (None when it cannot be parsed). parse_hotkey_combinations yields steps;
+    each step is a tuple of ALTERNATIVE scan-code tuples (pause = (69,) or
+    (57629,)), so the alternatives are flattened: two names sharing one tuple
+    would both fire on one physical press (the 2026-12-08 double toggle)."""
+    try:
+        return {alt for step in keyboard.parse_hotkey_combinations(combo)
+                for alt in step}
+    except Exception:
+        return None
+
+
+def _codes_txt(codes):
+    return sorted({c for tup in (codes or ()) for c in tup})
+
+
+def _clash(codes, taken):
+    """First (combo, shared codes) in taken that overlaps codes, else None."""
+    if not codes:
+        return None
+    for other, ocodes in taken.items():
+        both = codes & ocodes
+        if both:
+            return other, sorted(both)
+    return None
+
+
 def main():
     global _ui
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:
         pass
-    log("=" * 50)
+    # Перевірка єдиного екземпляра - ДО банера: другий екземпляр, що програв,
+    # пише один короткий рядок і не чіпає logs/ (ім'я м'ютекса не змінене).
     if not _single_instance():
+        _log_day[0] = datetime.now().strftime("%Y-%m-%d")   # без рядка-дати
         log("another instance is already running - exiting")
         sys.exit(0)
+    log("=" * 50)
+    _diag_startup()
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:
+        log("WARNING state dir %s: %s" % (STATE_DIR, exc))
+    threading.Thread(target=_ctl_loop, name="ctl", daemon=True).start()
     model_name = {"local": LOCAL_MODEL, "chat": CHAT_MODEL}.get(ENGINE, STT_MODEL)
     log("Dictation starting, engine=%s model=%s lang=%s"
-        % (ENGINE, model_name, LANGUAGE or "auto"))
+        % (ENGINE, model_name, LANGUAGE or "auto") + _startup_ident())
+    _log_terms()
     if ENGINE == "local":
         log("cloud reserve: %s (used while the model loads, on failure, "
             "and for a forced language via %s)" % (STT_MODEL, LANG_HOTKEY))
@@ -1157,34 +2916,64 @@ def main():
 
     suppressed = {k.strip().lower() for k in SUPPRESS.split(",") if k.strip()}
     registered = []
+    taken = {}      # combo -> scan-code tuples already owned by a toggle hotkey
     for combo in [c.strip() for c in HOTKEY.split(",") if c.strip()]:
         try:
+            codes = _scan_codes(combo)
+            hit = _clash(codes, taken)
+            if hit:
+                log("WARNING hotkey %r shares scan codes %s with %r - not "
+                    "registered (one key would toggle twice)"
+                    % (combo, hit[1], hit[0]))
+                continue
             keyboard.add_hotkey(combo, make_toggle(combo),
                                 suppress=combo.lower() in suppressed)
             registered.append(combo)
+            if codes:
+                taken[combo] = codes
         except Exception as exc:
             log("WARNING hotkey %r not registered: %s" % (combo, exc))
+    _hotkeys["toggle"] = list(registered)
     if not registered:
         log("ERROR: no hotkey could be registered")
         beep("error")
         sys.exit(1)
-    log("hotkeys: %s" % ", ".join(registered))
+    log("hotkeys: %s (scan codes: %s)" % (", ".join(registered), ", ".join(
+        "%s=%s" % (c, _codes_txt(taken.get(c))) for c in registered)))
     if LANG_HOTKEY:
         try:
+            _hit = _clash(_scan_codes(LANG_HOTKEY), taken)
+            if _hit:
+                log("WARNING LANG_HOTKEY %r shares scan codes %s with toggle %r"
+                    % (LANG_HOTKEY, _hit[1], _hit[0]))
             keyboard.add_hotkey(LANG_HOTKEY, cycle_language)
+            _hotkeys["lang"] = LANG_HOTKEY
             log("language switch: %s (cycle: %s)"
                 % (LANG_HOTKEY, " -> ".join(x or "auto" for x in LANG_CYCLE)))
         except Exception as exc:
             log("WARNING language hotkey: %s" % exc)
+    if DIAG and MARK_HOTKEY:
+        try:
+            _hit = _clash(_scan_codes(MARK_HOTKEY), taken)
+            if _hit:
+                log("WARNING MARK_HOTKEY %r shares scan codes %s with toggle %r"
+                    % (MARK_HOTKEY, _hit[1], _hit[0]))
+            keyboard.add_hotkey(MARK_HOTKEY, _mark_hotkey)
+            _hotkeys["mark"] = MARK_HOTKEY
+            log("mark hotkey: %s (also: file %s)" % (MARK_HOTKEY, TRIGGER_FILE))
+        except Exception as exc:
+            log("WARNING mark hotkey %r not registered: %s" % (MARK_HOTKEY, exc))
     if DOUBLE_TAP:
         try:
             install_double_tap(DOUBLE_TAP)
+            _hotkeys["double_tap"] = DOUBLE_TAP
             log("double tap: %s" % DOUBLE_TAP)
         except Exception as exc:
             log("WARNING double tap %r failed: %s" % (DOUBLE_TAP, exc))
 
     _ui = Badge()
     log("ready")
+    _phase[0] = "ready"
     ui("off", "Диктування: %s" % registered[0])
     threading.Timer(3.0, lambda: _ui and _ui.hide()).start()
     _ui.run()

@@ -127,7 +127,10 @@ MAX_GAIN=25.0
 #   scroll lock, pause, insert, f13..f24
 # Клавіші, які вже щось роблять у Windows (потребують SUPPRESS):
 #   f1 (довідка), f2 (перейменування, Excel), f12 (інструменти браузера)
-HOTKEY=num lock, scroll lock, pause
+# 2026-12-08: "num lock" and "pause" removed. In the keyboard library both map
+# to scan code 69, so one Num Lock press fired two toggles (OFF then ON within
+# the same second, seen in dictate.log). Previous value: num lock, scroll lock, pause
+HOTKEY=scroll lock
 
 # Подвійне натискання цієї клавіші теж вмикає/вимикає диктування.
 # ctrl (за замовчуванням), shift, alt. Порожнє значення = вимкнути.
@@ -150,3 +153,40 @@ TAP_MAX_HOLD=0.40
 SUPPRESS=
 
 CHAT_MODEL=google/gemini-2.5-flash
+
+# --- Діагностика (лише журнали, поведінку розпізнавання не змінює) ---
+# DIAG=1: стартовий банер, heartbeat кожні 5 с поки диктування увімкнене,
+# faulthandler у logs/faulthandler.log, 15 с аудіо у пам'яті для "мітки".
+# DIAG=0 вимикає всю діагностику, крім рядка з датою в dictate.log і рядків
+# ідентичності (завжди): "Dictation starting ... app_sha cpu pwr", "terms:",
+# "model:", "model hash:", "dictation ON | session model pwr".
+DIAG=1
+# 1 = писати огинаючу рівня (одне значення на 100 мс, дБ) у
+# logs/envelope-РРРР-ММ-ДД.log. За замовчуванням вимкнено.
+DIAG_ENVELOPE=0
+# "Проблема з розпізнаванням": ця клавіша зберігає в logs/marks/<час>/
+# останні 15 с звуку (audio.wav, у ньому ваша мова!), state.json, stacks.txt.
+# Якщо диктування вимкнене, звук не пишеться (там лише старий хвіст):
+# тільки state.json і stacks.txt. Те саме робить створення файлу
+# state/mark.trigger. Зберігаємо MARK_KEEP останніх ручних міток і не
+# старших за MARK_DAYS днів.
+MARK_HOTKEY=ctrl+alt+b
+MARK_KEEP=10
+MARK_DAYS=7
+# Автоматичні мітки (спрацювання детекторів: тихий мікрофон, тиша в
+# callback, довге розпізнавання тощо) - каталоги logs/marks/<час>_auto/.
+# Не частіше за раз на 5 хв для кожного виду окремо; ліміт пишеться в лог
+# ("auto-mark suppressed"). Свій бюджет ротації AUTO_MARK_KEEP, він не
+# витісняє ручні мітки. За замовчуванням БЕЗ звуку (лише state.json і
+# stacks.txt); AUTO_MARK_AUDIO=1 додає audio.wav (там ваша мова).
+AUTO_MARK_KEEP=5
+AUTO_MARK_AUDIO=0
+
+# --- Трей (dictate_tray.pyw, docs/tray-contract.md) -------------------------
+# STATUS_PERIOD - раз на скільки секунд ядро пише state/heartbeat.json для трею
+# (окремий потік ctl). 0.5..30; неправильне значення -> 2 і одне WARNING у лог.
+# Трей вважає статус застарілим після max(10, 5 x STATUS_PERIOD) секунд без змін.
+STATUS_PERIOD=2
+# TRAY_START_DELAY - скільки секунд трей чекає перед рішенням "запускати ядро"
+# (лише з --autostart; без нього рішення негайне). Читає тільки трей.
+TRAY_START_DELAY=20
