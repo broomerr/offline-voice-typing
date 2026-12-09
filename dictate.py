@@ -154,6 +154,10 @@ DIAG_ENVELOPE = cfg("DIAG_ENVELOPE", "0").strip().lower() \
 MARK_HOTKEY = cfg("MARK_HOTKEY", "ctrl+alt+b").strip()
 MARK_KEEP = max(1, int(cfg("MARK_KEEP", "10")))
 MARK_DAYS = float(cfg("MARK_DAYS", "7"))
+# Ручна мітка (і ctrl+alt+b, і трей) додатково дописує ще MARK_AFTER секунд
+# звуку ПІСЛЯ натискання у audio_after.wav (0 = вимкнено, максимум 12 с:
+# кільце 15 с). Так можна натиснути мітку і одразу прочитати еталонний текст.
+MARK_AFTER = min(12.0, max(0.0, float(cfg("MARK_AFTER", "10"))))
 # Авто-мітки (спрацювання детекторів) мають власний бюджет ротації і за
 # замовчуванням не пишуть звук: детектори ще не перевірені на цьому мікрофоні.
 AUTO_MARK_KEEP = max(0, int(cfg("AUTO_MARK_KEEP", "5")))
@@ -1018,7 +1022,7 @@ _SETTINGS_SHOWN = (
     "MAX_PHRASE", "PRE_ROLL_SEC", "MIN_PEAK", "PEAK_SNR", "MIN_VOICED",
     "ABS_FLOOR", "SNR_FACTOR", "TARGET_PEAK", "MAX_GAIN", "DIAG",
     "DIAG_ENVELOPE", "MARK_HOTKEY", "MARK_KEEP", "MARK_DAYS",
-    "AUTO_MARK_KEEP", "AUTO_MARK_AUDIO")
+    "AUTO_MARK_KEEP", "AUTO_MARK_AUDIO", "MARK_AFTER")
 
 
 def _diag_cb(indata, status):
@@ -1933,6 +1937,31 @@ def _diag_state_dict(reasons, now):
     }
 
 
+def _mark_after(d, w0):
+    """Окремий потік: чекає, поки в кільці з'являться MARK_AFTER с звуку
+    після мітки (w0 = кінець знімка), і пише їх у <мітка>/audio_after.wav.
+    Якщо диктування вимкнули раніше, пише те, що встигло."""
+    need = int(MARK_AFTER * SAMPLE_RATE)
+    deadline = time.time() + MARK_AFTER + 3.0
+    try:
+        while _ring_w - w0 < need and _active and time.time() < deadline:
+            time.sleep(0.2)
+        seg, _first = _ring_read(w0, min(_ring_w, w0 + need))
+        if seg.size < SAMPLE_RATE:
+            log("mark: after-audio skipped (only %.1fs captured)"
+                % (seg.size / float(SAMPLE_RATE)))
+            return
+        with wave.open(str(d / "audio_after.wav"), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(SAMPLE_RATE)
+            wf.writeframes(seg.tobytes())
+        log("mark: after-audio %.1fs -> logs/marks/%s/audio_after.wav"
+            % (seg.size / float(SAMPLE_RATE), d.name))
+    except Exception as exc:
+        log("WARNING mark after-audio failed: %s" % exc)
+
+
 def _write_mark(reasons):
     """Потік-писар. Спочатку знімок кільця (щоб він був ближче до моменту),
     потім усе інше. Каталог: logs/marks/<ГГГГ-ММ-ДД_ГГ-ХХ-СС>[_auto]/.
@@ -1950,8 +1979,9 @@ def _write_mark(reasons):
     if not audio_note:
         # на один блок від найстарішого краю: там запис callback міг бути
         # в польоті під час копіювання
+        w_end = _ring_w
         snap, _first = _ring_read(
-            max(_ring_w - RING_N + BLOCK, _on.get("base", 0)), _ring_w)
+            max(w_end - RING_N + BLOCK, _on.get("base", 0)), w_end)
     now = time.time()
     state = _diag_state_dict(reasons, now)
     state["kind"] = "manual" if manual else "auto"
@@ -1983,6 +2013,9 @@ def _write_mark(reasons):
         shutil.rmtree(d, ignore_errors=True)    # без недописаних каталогів
         raise
     _marks_written[0] += 1
+    if snap is not None and manual and MARK_AFTER > 0:
+        threading.Thread(target=_mark_after, args=(d, w_end),
+                         name="mark-after", daemon=True).start()
     try:
         _dstate["last_mark"] = (d.name, state["kind"], now)
     except Exception:
