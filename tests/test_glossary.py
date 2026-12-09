@@ -81,5 +81,98 @@ class GlossaryTests(unittest.TestCase):
         self.assertEqual(glossary.apply("в кестхаус", e), "в гестхаус")
 
 
+
+
+# ---------------------------------------------------------- generated layer
+import tempfile  # noqa: E402
+
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "glossary_data")
+CMU_PATH = os.path.join(DATA, "cmudict.dict")
+
+
+def _cmu():
+    import glossary_gen as gg
+    if not os.path.exists(CMU_PATH):
+        return None
+    with open(CMU_PATH, encoding="utf-8") as fh:
+        return gg.Cmudict().load_text(fh.read())
+
+
+class GeneratedTests(unittest.TestCase):
+
+    def _index(self, row, lexicon=(), hand=()):
+        e, _ = glossary.parse(rows(row))
+        return glossary.build_index(e, _cmu(), list(lexicon), hand), e
+
+    def test_victron_energy_forms_generated(self):
+        import glossary_gen as gg
+        if _cmu() is None:
+            self.skipTest("CMUdict not present")
+        keys = gg.gen_keys("Victron Energy", ["victoron energy", "victor energy"], _cmu())
+        for w in ["виктрон энерджи", "викторон энерджи", "викторон енерджі",
+                  "виктор енерджи", "віктор енерджі", "віктрон енерджі"]:
+            self.assertIn(gg.fold(w), keys, w)
+
+    def test_log_only_does_not_change_text(self):
+        idx, _ = self._index(
+            "victron-energy\tVictron Energy\tbrand\tvictoron energy\t\tyes\tstrip\tdictation\tyes\tapproved\t\t")
+        if len(idx) == 0:
+            self.skipTest("no generated keys (CMUdict missing?)")
+        text = "викторон энерджи"
+        out, ev = glossary.apply_generated(text, idx)
+        self.assertEqual(out, text)
+        self.assertTrue(ev and ev[0].startswith("term-gen:") and "(log-only)" in ev[0])
+
+    def test_promoted_replaces_text(self):
+        idx, _ = self._index(
+            "victron-energy\tVictron Energy\tbrand\tvictoron energy\t\tyes\tstrip\tdictation\tyes\tapproved\t2026-12-10\t")
+        if len(idx) == 0:
+            self.skipTest("no generated keys (CMUdict missing?)")
+        out, ev = glossary.apply_generated("викторон энерджи", idx)
+        self.assertEqual(out, "Victron Energy")
+        self.assertTrue(ev[0].startswith("term:"))
+
+    def test_lone_name_not_generated_from_phrase(self):
+        idx, _ = self._index(
+            "victron-energy\tVictron Energy\tbrand\tvictor energy\t\tyes\tstrip\tdictation\tyes\tapproved\t2026-12-10\t")
+        out, _ = glossary.apply_generated("Виктор пришёл", idx)
+        self.assertEqual(out, "Виктор пришёл")
+
+    def test_never_blocks_generated_key(self):
+        idx, _ = self._index(
+            "pylontech\tPylontech\tbrand\tpylon tech\tпайлонтек\tyes\tstrip\tdictation\tyes\tapproved\t2026-12-10\t")
+        if len(idx) == 0:
+            self.skipTest("no generated keys (CMUdict missing?)")
+        out, _ = glossary.apply_generated("пайлонтек", idx)
+        self.assertEqual(out, "пайлонтек")
+
+    def test_lexicon_gate_drops_ordinary_word(self):
+        import glossary_gen as gg
+        if _cmu() is None:
+            self.skipTest("CMUdict not present")
+        fd, lex = tempfile.mkstemp(suffix=".txt")
+        os.close(fd)
+        try:
+            key_word = sorted(gg.gen_keys("Cerbo", [], _cmu()))[0]
+            with open(lex, "w", encoding="utf-8") as fh:
+                fh.write("%s 100\n" % key_word)
+            idx, _ = self._index(
+                "cerbo\tCerbo\tbrand\t\t\tyes\tstrip\tdictation\tno\tapproved\t\t", lexicon=[lex])
+            self.assertNotIn(key_word, idx.keys)
+            self.assertTrue(any(r[4] == "lexicon" for r in idx.dump_rows))
+        finally:
+            os.remove(lex)
+
+    def test_short_generated_key_dropped(self):
+        idx, _ = self._index(
+            "xy\tXy\tbrand\t\t\tyes\tnone\tdictation\tno\tapproved\t\t")
+        self.assertFalse(any(len(k) < glossary.MIN_GEN_LEN for k in idx.keys))
+
+    def test_generate_no_creates_no_keys(self):
+        idx, _ = self._index(
+            "victron\tVictron\tbrand\tvictoron\t\tno\tstrip\tdictation\tyes\tapproved\t\t")
+        self.assertEqual(len(idx), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

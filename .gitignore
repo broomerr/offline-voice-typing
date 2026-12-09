@@ -29,3 +29,6 @@ _*.mp4
 
 # glossary (личный, не в git; см. glossary.example.tsv)
 glossary.tsv
+
+# данные глоссария (CMUdict, частотные списки CC BY-SA 4.0 - только локально, не в git)
+glossary_data/

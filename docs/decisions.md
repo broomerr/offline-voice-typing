@@ -12,3 +12,19 @@
 - Проверка: `venv\Scripts\python.exe -I -m unittest discover -s tests -v` (11 тестов, PASS).
   Поведение приложения без `glossary.tsv` не меняется.
 - Откат: удалить вызов `glossary.apply` в `fix_terms` или удалить `glossary.tsv`.
+
+## D-glossary-2 (2026-12-10): генерация кириллицы, только в лог до продвижения
+
+- Источник: Rev 2, R2.1–R2.4 (`handoffs/2026-12-08_system-architect_brand-and-term-handling.md`).
+  Генератор `glossary_gen.py` — порт `artifacts/brand-variants/eval_variants.py` (gen-1, те же таблицы), метод "both" (CMUdict + правила).
+- Данные в `glossary_data/` (git-ignored): `cmudict.dict` (sha256 81917843…, BSD-style, `LICENSE.cmudict`),
+  `ru_50k.txt`, `uk_50k.txt` (hermitdave/FrequencyWords, код MIT, данные CC BY-SA 4.0 — только локально, не коммитить).
+- Гейты: длина ключа ≥5 (аббревиатуры освобождены), `never`, конфликт между записями (ключ отбрасывается у обеих),
+  лексикон (ключ — обычная форма ru/uk из списка → отброс, если нет в `heard`), совпадение с ручной формой.
+- Активация: `promoted` пуст → только строка `term-gen … (log-only)`, текст не меняется; дата в `promoted` → замена и строка `term:`.
+- Измерено (fitting set, `replacements.txt`, canonical + Latin heard): 44 из 56 ручных кириллических форм (порог спеки ≥42).
+  Тесты: ключи Victron Energy из R2.5 найдены; записи с `generate=no` ключей не дают.
+- Не сделано: кэш по sha256 (генерация при каждом старте, ~0.5 с на CMUdict), склонения (inflect), held-out набор
+  (46/51 в спеке) не проверен на этом порте, `glossary --dump` выводит сокращённый набор колонок, без счётчика `log_count`.
+- Переключатель: `GLOSSARY_GENERATE=0` в settings.txt.
+- Откат: `GLOSSARY_GENERATE=0` или удалить `glossary.tsv`.

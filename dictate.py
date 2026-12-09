@@ -937,14 +937,52 @@ def _log_terms():
 GLOSSARY, GLOSSARY_WARN = glossary.load(GLOSSARY_FILE)
 for _w in GLOSSARY_WARN:
     log("WARNING glossary.tsv: %s" % _w)
-log("glossary: %d active entries (hand forms only)" % len(GLOSSARY))
+log("glossary: %d active entries" % len(GLOSSARY))
+
+
+def _load_glossary_index():
+    """Згенеровані кириличні форми (лише в лог, поки рядок не просунуто).
+    GLOSSARY_GENERATE=0 вимикає генерацію; ручні форми працюють завжди."""
+    if str(cfg("GLOSSARY_GENERATE", "1")).strip() == "0" or not GLOSSARY:
+        log("glossary: generated forms off")
+        return None
+    try:
+        import glossary_gen as gg
+        data = BASE_DIR / "glossary_data"
+        cmu = None
+        try:
+            raw = (data / "cmudict.dict").read_bytes()
+            if hashlib.sha256(raw).hexdigest() == gg.CMU_HASH:
+                cmu = gg.Cmudict().load_text(raw.decode("utf-8"))
+            else:
+                log("WARNING glossary: cmudict.dict hash mismatch, rules only")
+        except FileNotFoundError:
+            log("glossary: cmudict.dict missing, rules only")
+        idx = glossary.build_index(
+            GLOSSARY, cmu,
+            [data / "ru_50k.txt", data / "uk_50k.txt"],
+            [h for e in GLOSSARY for h in e.heard])
+        log("glossary: %d generated keys (%s); log-only until promoted"
+            % (len(idx), idx.version))
+        return idx
+    except Exception as exc:
+        log("WARNING glossary generation failed: %s" % exc)
+        return None
+
+
+GLOSSARY_INDEX = _load_glossary_index()
 
 
 def fix_terms(text):
     for rx, rep in REPLACEMENTS:
         text = rx.sub(rep, text)
     # Глоссарій після replacements.txt: ручне правило має перевагу.
-    return glossary.apply(text, GLOSSARY)
+    text = glossary.apply(text, GLOSSARY)
+    if GLOSSARY_INDEX is not None and len(GLOSSARY_INDEX):
+        text, events = glossary.apply_generated(text, GLOSSARY_INDEX)
+        for ev in events:
+            log(ev)
+    return text
 
 
 def is_filler(text, dur, peak):
