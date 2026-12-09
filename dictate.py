@@ -76,9 +76,11 @@ LOCAL_THREADS = int(cfg("LOCAL_THREADS", "8"))
 # Якщо локальна модель впала або ще вантажиться - фраза йде у хмару.
 LOCAL_FALLBACK = cfg("LOCAL_FALLBACK", "1").strip().lower() not in ("0", "no", "")
 MODELS_DIR = BASE_DIR / "models"
-# Empty LANGUAGE = auto-detect per phrase. ALLOWED_LANGS is the guard: if
-# the model reports a language Alex does not dictate in, the phrase is
-# transcribed again as FALLBACK_LANG instead of producing e.g. Belarusian.
+# Empty LANGUAGE = auto-detect per phrase. The allowed set is now the tray
+# selection (state/languages.json, default LANGUAGES; see languages.py). If
+# the cloud model reports a language outside it, the phrase is transcribed
+# again as FALLBACK_LANG. ALLOWED_LANGS below is no longer used (kept so old
+# settings files still load).
 LANGUAGE = cfg("LANGUAGE", "").strip()
 ALLOWED_LANGS = {x.strip().lower()
                  for x in cfg("ALLOWED_LANGS", "uk,ru,en,de").split(",")
@@ -489,8 +491,13 @@ def transcribe_stt(data):
     if PROVIDER_ORDER:
         payload["provider"] = {"order": PROVIDER_ORDER,
                                "allow_fallbacks": True}
+    langs = LANG_SEL.current()
     if forced:
         payload["language"] = forced
+    else:
+        hint, _post = _languages.cloud_hint(langs)
+        if hint:
+            payload["language"] = hint
     alt = None
     if len(PROVIDER_ORDER) > 1:
         alt = dict(payload)
@@ -499,14 +506,14 @@ def transcribe_stt(data):
     result = _post_hedged(STT_URL, payload, alt)
     text = (result.get("text") or "").strip()
     detected = _norm_lang(result.get("language"))
-    if not forced and ALLOWED_LANGS and detected \
-            and detected not in ALLOWED_LANGS:
+    if not forced and detected and detected not in langs:
+        fallback = FALLBACK_LANG if FALLBACK_LANG in langs else langs[0]
         log("language %r is outside %s - redoing as %s"
-            % (detected, sorted(ALLOWED_LANGS), FALLBACK_LANG))
-        payload["language"] = FALLBACK_LANG
+            % (detected, langs, fallback))
+        payload["language"] = fallback
         result = _post_hedged(STT_URL, payload, alt)
         text = (result.get("text") or "").strip()
-        detected = FALLBACK_LANG
+        detected = fallback
     _last_lang[0] = detected or "?"
     return text
 
@@ -809,6 +816,10 @@ def transcribe_local(data):
     _tl.lock_wait = t_run - t_lock      # діагностика: черга до моделі
     _tl.run = time.time() - t_run       # діагностика: сам прогін моделі
     _last_lang[0] = _guess_lang(text)
+    langs = LANG_SEL.current()
+    if langs != _LANG_NOTED[0]:
+        _LANG_NOTED[0] = langs
+        log(_languages.local_note(langs))
     return text
 
 
@@ -971,6 +982,12 @@ def _load_glossary_index():
 
 
 GLOSSARY_INDEX = _load_glossary_index()
+
+import languages as _languages  # noqa: E402
+LANG_SEL = _languages.Selection(
+    BASE_DIR / "state" / "languages.json",
+    _languages.parse_list(cfg("LANGUAGES", "uk,ru,en")))
+_LANG_NOTED = [None]
 
 
 def _log_engine_registry():
