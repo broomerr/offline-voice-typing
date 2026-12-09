@@ -983,6 +983,7 @@ def _load_glossary_index():
 
 GLOSSARY_INDEX = _load_glossary_index()
 
+import commands  # noqa: E402  (tray command channel rules, pure)
 import languages as _languages  # noqa: E402
 LANG_SEL = _languages.Selection(
     BASE_DIR / "state" / "languages.json",
@@ -2372,7 +2373,8 @@ def _hb_dict(now):
     cb_age = audio["cb_age_s"] if audio else None
     err = _last_err
     return {
-        "v": 1, "caps": [], "seq": _hb_seq[0], "ts": round(now, 3),
+        "v": 1, "caps": ["cmd1"], "acks": list(_cmd_acks),
+        "seq": _hb_seq[0], "ts": round(now, 3),
         "period_s": STATUS_PERIOD,
         "pid": os.getpid(), "ppid": os.getppid(), "ctime": _ctime_cache[0],
         "exe": sys.executable, "app_sha": _hb_part(_app_sha),
@@ -2453,7 +2455,7 @@ def _ctl_loop():
             now = time.time()
             eng = _hb_part(_hb_engine)
             key = (_active, _phase[0], eng and eng["state"],
-                   _marks_written[0], _last_err["kind"])
+                   _marks_written[0], _last_err["kind"], len(_cmd_acks))
             if now - last_w < STATUS_PERIOD and key == last_key:
                 continue
             last_w, last_key = now, key
@@ -2461,6 +2463,96 @@ def _ctl_loop():
             _hb_write(_hb_dict(now))
         except Exception as exc:
             _hb_fail_note(exc)
+
+
+# ------------------------------------------------------- command channel ---
+# Трей фаза B (commands.py): команди з state/cmd/*.json, підтвердження
+# (acks) у state/heartbeat.json. Окремий потік ctl-cmd; ctl його не чекає.
+_cmd_acks = []
+CMD_DIR = STATE_DIR / "cmd"
+
+
+def _cmd_quit():
+    """Кооперативний вихід: зупинити диктування, дочекатися черги до 4 с,
+    потім вийти. Жорсткий таймер 8 с ставиться першим (spec B9)."""
+    t = threading.Timer(8.0, os._exit, (0,))
+    t.daemon = True
+    t.start()
+    _phase[0] = "exiting"
+    log("exit: tray quit (pending=%d)" % len(_pending))
+    try:
+        stop_dictation()
+    except Exception as exc:
+        log("ctl-quit: stop failed: %s" % exc)
+    deadline = time.time() + 4.0
+    while (_pending or _pasting.is_set()) and time.time() < deadline:
+        time.sleep(0.1)
+    if _pending:
+        log("exit: tray quit dropped pending=%d" % len(_pending))
+    os._exit(0)
+
+
+def _cmd_execute(cmd):
+    """(result, reason) for a valid command. Runs on the ctl-cmd thread; the
+    dictation start/stop run on their own threads (they take _state_lock)."""
+    action = cmd["action"]
+    if action == "dictation":
+        want = cmd["value"] == "on"
+        if want == bool(_active):
+            return "noop", None
+        target = start_dictation if want else stop_dictation
+        threading.Thread(target=target, name="ctl-run", daemon=True).start()
+        return "ok", None
+    if action == "mark":
+        if not DIAG:
+            return "rejected", "no_diag"
+        _mark_request("tray")
+        return "ok", None
+    if action == "quit":
+        _hb_write(_hb_dict(time.time()))      # ack reaches the tray before exit
+        threading.Thread(target=_cmd_quit, name="ctl-quit", daemon=True).start()
+        return "ok", None
+    return "rejected", "unknown"
+
+
+def _cmd_loop():
+    """Читає state/cmd раз на 0.5 с. Перший прохід: видалити залишки старих
+    команд (spec B1). Кожна команда: перевірка, виконання, підтвердження,
+    видалення файлу. Помилка однієї команди не зупиняє цикл."""
+    try:
+        CMD_DIR.mkdir(parents=True, exist_ok=True)
+        n = commands.purge(str(CMD_DIR))
+        if n:
+            log("ctl: purged %d stale command file(s)" % n)
+    except Exception as exc:
+        log("WARNING ctl-cmd start: %s" % exc)
+    done = []
+    my_ctime = _proc_ctime()
+    while True:
+        time.sleep(0.5)
+        try:
+            for path in commands.pending(str(CMD_DIR)):
+                now = time.time()
+                data, cid = commands.read_command(path)
+                if cid in done:
+                    os.remove(path)               # executed earlier, delete failed
+                    continue
+                action = data.get("action") if isinstance(data, dict) else None
+                if data is None:
+                    result, reason = "rejected", "bad"
+                else:
+                    result, reason = commands.check(data, os.getpid(), my_ctime, now)
+                if result is None:
+                    result, reason = _cmd_execute(data)
+                _cmd_acks[:] = commands.ack(_cmd_acks, cid, action, result, reason, now)
+                done.append(cid)
+                del done[:-64]
+                if result != "ok" or action == "quit":
+                    log("ctl: cmd %s %s -> %s%s" % (cid, action, result,
+                                                    " (%s)" % reason if reason else ""))
+                os.remove(path)
+        except Exception as exc:
+            log("WARNING ctl-cmd: %s" % exc)
 
 
 def join_previous(text):
@@ -3020,6 +3112,7 @@ def main():
     except Exception as exc:
         log("WARNING state dir %s: %s" % (STATE_DIR, exc))
     threading.Thread(target=_ctl_loop, name="ctl", daemon=True).start()
+    threading.Thread(target=_cmd_loop, name="ctl-cmd", daemon=True).start()
     model_name = {"local": LOCAL_MODEL, "chat": CHAT_MODEL}.get(ENGINE, STT_MODEL)
     log("Dictation starting, engine=%s model=%s lang=%s"
         % (ENGINE, model_name, LANGUAGE or "auto") + _startup_ident())
