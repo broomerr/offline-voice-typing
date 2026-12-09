@@ -88,3 +88,21 @@ class Selection(object):
             self._mtime = m
             self._langs, self.source = read(self.path, self.default)
         return list(self._langs)
+
+
+TRAY_ORDER = ["uk", "ru", "en"]
+
+
+def toggle(current, code, order=None):
+    """Tray checkbox rule: flip one language, keep the order, never empty.
+    Returns (new_list, error). error is None on success."""
+    order = list(order or TRAY_ORDER)
+    if code not in order:
+        return list(current), "unknown language %s" % code
+    if code in current:
+        new = [c for c in order if c in current and c != code]
+    else:
+        new = [c for c in order if c in current or c == code]
+    if not new:
+        return list(current), "at least one language must stay selected"
+    return new, None

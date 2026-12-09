@@ -71,5 +71,23 @@ class LanguageTests(unittest.TestCase):
         self.assertEqual(sel.source, "default")
 
 
+
+
+class ToggleTests(unittest.TestCase):
+
+    def test_add_and_remove_keep_order(self):
+        self.assertEqual(languages.toggle(["uk", "en"], "ru"), (["uk", "ru", "en"], None))
+        self.assertEqual(languages.toggle(["uk", "ru", "en"], "ru"), (["uk", "en"], None))
+
+    def test_last_language_cannot_be_removed(self):
+        new, err = languages.toggle(["en"], "en")
+        self.assertEqual(new, ["en"])
+        self.assertIsNotNone(err)
+
+    def test_unknown_code(self):
+        new, err = languages.toggle(["en"], "de")
+        self.assertIsNotNone(err)
+
+
 if __name__ == "__main__":
     unittest.main()

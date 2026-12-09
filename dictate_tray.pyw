@@ -23,6 +23,9 @@ import math
 import os
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import languages  # noqa: E402  (stdlib only, same folder)
 import time
 from ctypes import wintypes as wt
 from pathlib import Path
@@ -107,6 +110,7 @@ GR_GDIOBJECTS, GR_USEROBJECTS = 0, 1
 PBT_RESUME = (0x7, 0x12)
 ID_HEADER, ID_DICTATION, ID_DEBUG, ID_MARK, ID_MODEL, ID_MODEL1 = 1, 2, 3, 4, 5, 51
 ID_OPEN_LOG, ID_OPEN_FOLDER, ID_RESTART, ID_EXIT = 6, 7, 8, 9
+ID_LANG, ID_LANG_BASE = 10, 100          # 100+i = language checkbox i
 YOUNG_S = 60.0
 LAUNCH_MARK_S = 90.0
 ICON_IDS = ("ring_grey", "ring_amber", "stripes", "x_red", "bang_red", "bar_orange",
@@ -1216,6 +1220,7 @@ class Tray:
         mid = ""
         if model:
             mid = "%s (%s%s)" % (model.get("id"), model.get("quant"), ", " + model["rev"] if model.get("rev") else "")
+        cur_langs = self.lang_selection()
         return [
             {"id": ID_HEADER, "label": head, "enabled": False},
             {"sep": True},
@@ -1224,6 +1229,10 @@ class Tray:
             {"id": ID_MARK, "label": mark_label, "enabled": bool(verified and diag_on and not seq)},
             {"id": ID_MODEL, "label": T("menu.model"), "enabled": True,
              "sub": [{"id": ID_MODEL1, "label": mid or "-", "enabled": False, "checked": bool(mid)}]},
+            {"id": ID_LANG, "label": "Languages (cloud only)", "enabled": True,
+             "sub": [{"id": ID_LANG_BASE + i, "label": code.upper(), "enabled": True,
+                      "checked": code in cur_langs}
+                     for i, code in enumerate(languages.TRAY_ORDER)]},
             {"sep": True},
             {"id": ID_OPEN_LOG, "label": T("menu.open_log"), "enabled": (self.app / "dictate.log").exists()},
             {"id": ID_OPEN_FOLDER, "label": T("menu.open_folder"), "enabled": True},
@@ -1303,14 +1312,21 @@ class Tray:
         """Re-validate against a fresh snapshot, then act (stale choices dropped)."""
         self.poll_status()
         self.current_state()
-        items = {it["id"]: it for it in self.menu_model() if "id" in it}
+        items = {}
+        for top in self.menu_model():
+            if "id" in top:
+                items[top["id"]] = top
+            for sub in top.get("sub", []):
+                items[sub["id"]] = sub
         it = items.get(cid)
         if it is None or not it.get("enabled"):
             self.log("command %s via %s dropped: not enabled now" % (cid, via))
             self.set_note(T("note.stale"))
             return
         self.log("command %s (%s) via %s" % (cid, it["label"].split("\t")[0], via))
-        if cid == ID_MARK:
+        if cid >= ID_LANG_BASE:
+            self.toggle_language(cid - ID_LANG_BASE)
+        elif cid == ID_MARK:
             self.do_mark()
         elif cid == ID_OPEN_LOG:
             self.shell_open(self.app / "dictate.log")
@@ -1325,6 +1341,32 @@ class Tray:
                 self.start_sequence("start", self.g_start())
         elif cid == ID_EXIT:
             self.start_sequence("exit", self.g_exit())
+
+    def lang_selection(self):
+        """Current language set (state/languages.json or the default)."""
+        try:
+            return languages.read(str(self.app / "state" / "languages.json"),
+                                  languages.DEFAULT)[0]
+        except Exception as exc:
+            self.log("languages: read failed: %s" % exc)
+            return list(languages.DEFAULT)
+
+    def toggle_language(self, index):
+        """One checkbox click: write the new set; the core reads it per phrase."""
+        code = languages.TRAY_ORDER[index]
+        new, err = languages.toggle(self.lang_selection(), code)
+        if err:
+            self.set_note(err)
+            self.log("languages: %s" % err)
+            return
+        try:
+            (self.app / "state").mkdir(parents=True, exist_ok=True)
+            languages.write(str(self.app / "state" / "languages.json"), new)
+        except Exception as exc:
+            self.set_note("Could not save languages: %s" % exc)
+            self.log("languages: write failed: %s" % exc)
+            return
+        self.log("languages: %s" % ",".join(new))
 
     def set_note(self, text, secs=10):
         self.note = (text, time.monotonic() + secs)
