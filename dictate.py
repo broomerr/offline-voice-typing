@@ -973,6 +973,29 @@ def _load_glossary_index():
 GLOSSARY_INDEX = _load_glossary_index()
 
 
+def _log_engine_registry():
+    """Тільки лог: реєстр engines.json (спец 1.2-1.3). Вибір двигуна не
+    змінює; двигун із реєстру вмикається лише зміною коду."""
+    try:
+        import engines as _engines
+        reg, warns = _engines.load(BASE_DIR / "engines.json")
+        for w in warns:
+            log("WARNING engines.json: %s" % w)
+        if reg is None:
+            return
+        default = next((e for e in reg["engines"] if e["id"] == reg["default"]), None)
+        ok, why = (_engines.selectable(default, _hf_cache_dir())
+                   if default else (False, "no default"))
+        log("engines: default=%s selectable=%s%s; %d listed, %d enabled"
+            % (reg["default"], ok, "" if ok else " (" + why + ")",
+               len(reg["engines"]), sum(1 for e in reg["engines"] if e.get("enabled"))))
+    except Exception as exc:
+        log("WARNING engine registry check failed: %s" % exc)
+
+
+_log_engine_registry()
+
+
 def fix_terms(text):
     for rx, rep in REPLACEMENTS:
         text = rx.sub(rep, text)

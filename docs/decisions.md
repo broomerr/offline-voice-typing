@@ -28,3 +28,14 @@
   (46/51 в спеке) не проверен на этом порте, `glossary --dump` выводит сокращённый набор колонок, без счётчика `log_count`.
 - Переключатель: `GLOSSARY_GENERATE=0` в settings.txt.
 - Откат: `GLOSSARY_GENERATE=0` или удалить `glossary.tsv`.
+
+## D-engines-1 (2026-12-10): реестр двигателей v1, только чтение
+
+- Источник: `handoffs/2026-12-08_system-architect_engine-registry-language-slb.md`, раздел 1.2–1.3.
+- Сделано: `engines.json` (Parakeet `enabled=true`; GigaAM, Nemotron, Canary `enabled=false`), `engines.py`
+  (загрузка с проверкой, `installed` по размеру файлов без хэширования, `selectable` с порядком причин
+  «нужен отдельный рантайм» → «не установлено» → «не проверено», `language_summary` для подписи «uk ru en +22 · no uk»).
+  Ядро пишет в лог строку `engines: default=… selectable=…`.
+- Не сделано: выбор двигателя (спец 1.4, строится при втором включённом двигателе), sha256 (null до фиксации человеком).
+- Проверка: `tests/test_engines.py` (15 тестов); реальная Parakeet из `models/hub` → selectable=True.
+- Откат: удалить строку вызова `_log_engine_registry()` в `dictate.py`; файлы реестра можно удалить.
