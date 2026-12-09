@@ -114,6 +114,8 @@ PBT_RESUME = (0x7, 0x12)
 ID_HEADER, ID_DICTATION, ID_DEBUG, ID_MARK, ID_MODEL, ID_MODEL1 = 1, 2, 3, 4, 5, 51
 ID_OPEN_LOG, ID_OPEN_FOLDER, ID_RESTART, ID_EXIT = 6, 7, 8, 9
 ID_LANG, ID_LANG_BASE = 10, 100          # 100+i = language checkbox i
+ID_LAST_ACK = 53
+ID_DBG_OFF, ID_DBG_15, ID_DBG_HOLD = 54, 55, 56
 ID_MODEL_DETAILS, ID_MODEL_BASE = 52, 60  # 60+i = registry engine i (grey, info only)
 YOUNG_S = 60.0
 LAUNCH_MARK_S = 90.0
@@ -1231,8 +1233,9 @@ class Tray:
             {"id": ID_DICTATION, "label": T("menu.dictation"),
              "enabled": bool(verified and not seq and "cmd1" in ((st or {}).get("caps") or [])),
              "checked": bool(st and st.get("active"))},
-            {"id": ID_DEBUG, "label": T("menu.debug", state=T("debug.off")), "enabled": False},
+            self.debug_item(verified and diag_on and not seq, diag_on, seq),
             {"id": ID_MARK, "label": mark_label, "enabled": bool(verified and diag_on and not seq)},
+            {"id": ID_LAST_ACK, "label": self.last_ack_label(), "enabled": False},
             {"id": ID_MODEL, "label": T("menu.model"), "enabled": True,
              "sub": self.model_submenu()},
             {"id": ID_LANG, "label": "Languages (cloud only)", "enabled": True,
@@ -1332,6 +1335,12 @@ class Tray:
         self.log("command %s (%s) via %s" % (cid, it["label"].split("\t")[0], via))
         if cid >= ID_LANG_BASE:
             self.toggle_language(cid - ID_LANG_BASE)
+        elif cid == ID_DBG_OFF:
+            self.send_command("debug", "off")
+        elif cid == ID_DBG_15:
+            self.send_command("debug", "on", minutes=15)
+        elif cid == ID_DBG_HOLD:
+            self.send_command("debug", "on", minutes=0)
         elif cid == ID_MODEL_DETAILS:
             self.show_model_details()
         elif cid == ID_DICTATION:
@@ -1353,7 +1362,48 @@ class Tray:
         elif cid == ID_EXIT:
             self.start_sequence("exit", self.g_exit())
 
-    def send_command(self, action, value=None):
+    def last_ack_label(self):
+        """Disabled menu line: the core's most recent command result (acks)."""
+        lang = self.ui_lang()
+        acks = (self.status or {}).get("acks") or []
+        if not acks:
+            return ui_text.t(lang, "menu.last_ack_none")
+        a = acks[-1]
+        result = a.get("result") or "?"
+        if a.get("reason"):
+            result += " (" + a["reason"] + ")"
+        return ui_text.t(lang, "menu.last_ack", action=a.get("action") or "?", result=result)
+
+    def debug_item(self, enabled, diag_on, seq):
+        """Debug submenu (spec 2.4 B6 / menu 3): state from the core's status.
+        Grey with a reason when DIAG is off or the level came from settings.txt."""
+        dbg = (self.status or {}).get("debug") or {}
+        lang = self.ui_lang()
+        if not diag_on:
+            state = T("reason.needs_diag")
+        elif dbg.get("on") and dbg.get("hold"):
+            state = T("debug.on")
+        elif dbg.get("on") and dbg.get("left_s") is not None:
+            state = "%d min" % max(1, round(dbg["left_s"] / 60))
+        else:
+            state = T("debug.off")
+        from_settings = dbg.get("source") == "settings"
+        ok = bool(enabled and "cmd1" in ((self.status or {}).get("caps") or []) and not from_settings)
+        sub = [
+            {"id": ID_DBG_OFF, "label": ui_text.t(lang, "menu.debug_off"), "enabled": ok,
+             "checked": not dbg.get("on")},
+            {"id": ID_DBG_15, "label": ui_text.t(lang, "menu.debug_15"), "enabled": ok,
+             "checked": bool(dbg.get("on") and not dbg.get("hold"))},
+            {"id": ID_DBG_HOLD, "label": ui_text.t(lang, "menu.debug_hold"), "enabled": ok,
+             "checked": bool(dbg.get("on") and dbg.get("hold"))},
+        ]
+        if from_settings:
+            sub = [{"id": ID_DBG_OFF, "label": ui_text.t(lang, "menu.debug_settings"),
+                    "enabled": False, "checked": True}]
+        return {"id": ID_DEBUG, "label": T("menu.debug", state=state),
+                "enabled": diag_on, "sub": sub}
+
+    def send_command(self, action, value=None, **extra):
         """Write one command file (state/cmd, spec B-section 2.4). Atomic: a dot
         temp file, then os.replace; the core ignores dot files."""
         st = self.status or {}
@@ -1366,6 +1416,7 @@ class Tray:
                 "action": action}
         if value is not None:
             body["value"] = value
+        body.update(extra)
         tmp = cmd_dir / ("." + name + ".tmp")
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(body, fh)

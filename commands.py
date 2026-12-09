@@ -9,7 +9,9 @@ Command file: state/cmd/<epoch ms 13 digits>-<12 hex>.json
 import json
 import os
 
-ACTIONS = {"dictation": {"on", "off"}, "mark": None, "quit": None}
+ACTIONS = {"dictation": {"on", "off"}, "mark": None, "quit": None,
+           "debug": {"on", "off"}}
+DEBUG_MINUTES = (0, 15)     # 0 = until off
 STALE_OLD_S = 10.0      # older than this: rejected (stale)
 STALE_FUTURE_S = 2.0    # newer than this: rejected (stale)
 ACK_KEEP = 8
@@ -52,6 +54,8 @@ def check(cmd, my_pid, my_ctime, now):
     values = ACTIONS[action]
     if values is not None and cmd.get("value") not in values:
         return "rejected", "bad"
+    if action == "debug" and cmd.get("value") == "on" and             cmd.get("minutes", 15) not in DEBUG_MINUTES:
+        return "rejected", "bad"
     try:
         ts = float(cmd["ts"])
         pid = int(cmd["target_pid"])
@@ -82,3 +86,9 @@ def read_command(path):
         return None, os.path.basename(path)
     cmd_id = data.get("id") if isinstance(data, dict) else None
     return data, cmd_id or os.path.basename(path)
+
+
+def debug_expired(until, now):
+    """Debug level (B6): until is None (off), float('inf') (until off) or a
+    deadline. Expired only when a finite deadline has passed."""
+    return until is not None and until != float("inf") and now >= until

@@ -369,6 +369,26 @@ class Badge:
         self.root.mainloop()
 
 
+import ui_text  # noqa: E402  (tray and core strings, pure; used by the first ui() call)
+
+
+def _ui_lang():
+    """UI_LANG from settings.txt: uk (default, the current text), ru, en, auto (system)."""
+    try:
+        import ctypes
+        langid = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+    except Exception:
+        langid = None
+    return ui_text.detect_lang(cfg("UI_LANG", "uk"), langid)
+
+
+UI_LANG_CODE = _ui_lang()
+
+
+def _T(key, **kw):
+    return ui_text.t(UI_LANG_CODE, key, **kw)
+
+
 def ui(state, text, visible=True, alpha=None):
     if _ui is not None:
         _ui.set(state, text, visible, alpha)
@@ -763,7 +783,7 @@ def _load_local_model():
         log("ERROR local model failed to load: %s; the app never downloads "
             "models by itself - fetch it manually (you run it): %s"
             % (exc, _fetch_cmd()))
-        ui("show", "модель не знайдена - див. dictate.log (fetch_model.py)",
+        ui("show", _T("core.no_model"),
            True)
         threading.Timer(8.0, lambda: _ui and _ui.hide()).start()
         if LOCAL_FALLBACK:
@@ -774,7 +794,7 @@ def _load_local_model():
         log(traceback.format_exc().rstrip())
         if LOCAL_FALLBACK:
             log("all phrases will go to the cloud (%s)" % STT_MODEL)
-            ui("show", "локальна модель не завантажилась - працюю через хмару",
+            ui("show", _T("core.local_fallback"),
                True)
             threading.Timer(4.0, lambda: _ui and _ui.hide()).start()
 
@@ -1583,7 +1603,7 @@ def _hb_power_txt():
     try:
         fields, key = _power_fields()
         full = (_dstate["hb_count"] % HB_POWER_FULL_EVERY == 0
-                or key != _dstate["hb_pw_key"])
+                or key != _dstate["hb_pw_key"] or _debug_on())
         _dstate["hb_pw_key"] = key
         if full:
             return _power_ctx(fields)
@@ -1758,7 +1778,7 @@ def _diag_heartbeat(now, on):
         sp_rms = float(np.sqrt(np.mean(sp * sp))) if sp.size else 0.0
         sigtxt = ("rms_ac=%.4f speech_rms=%.4f(%dblk) peak=%.3f dc=%+.4f "
                   "zero=%.2f" % (rms, sp_rms, sp.size, peak, dc, zero))
-        if DIAG_ENVELOPE:
+        if DIAG_ENVELOPE or _debug_on():
             _envelope_write(now, seg)
     pend = _oldest_age(_pending.values(), now)
     dec = _oldest_age(_decoding.values(), now)
@@ -2383,6 +2403,7 @@ def _hb_dict(now):
         "state_lock_held": _hb_part(_state_lock.locked),
         "engine": _hb_part(_hb_engine),
         "diag": {"on": bool(DIAG), "envelope": bool(DIAG_ENVELOPE)},
+        "debug": _debug_status(now),
         "audio": audio,
         "stages": _hb_part(lambda: _hb_stages(now, cb_age)),
         "threads": _hb_part(_hb_threads),
@@ -2466,6 +2487,37 @@ def _ctl_loop():
 
 
 # ------------------------------------------------------- command channel ---
+# Debug (spec 2.4, B6): the core owns the 15-minute expiry. _debug_until:
+# None = off, float('inf') = until off, else a time.time() deadline.
+_debug_until = [None]
+_debug_source = [None]
+
+
+def _debug_on(now=None):
+    """True when the tray debug level is on (needs DIAG; the envelope and
+    power code only run under DIAG). Reads the deadline, so expiry is exact."""
+    until = _debug_until[0]
+    if until is None or not DIAG:
+        return False
+    return (now or time.time()) < until
+
+
+def _debug_expire(now):
+    until = _debug_until[0]
+    if commands.debug_expired(until, now):
+        _debug_until[0] = None
+        _debug_source[0] = None
+        log("debug level: off (expired after 15 min)")
+
+
+def _debug_status(now):
+    until = _debug_until[0]
+    if until is None or not DIAG:
+        return {"on": False, "source": None, "hold": False, "left_s": None}
+    hold = until == float("inf")
+    return {"on": True, "source": _debug_source[0], "hold": hold,
+            "left_s": None if hold else max(0, int(until - now))}
+
 # Трей фаза B (commands.py): команди з state/cmd/*.json, підтвердження
 # (acks) у state/heartbeat.json. Окремий потік ctl-cmd; ctl його не чекає.
 _cmd_acks = []
@@ -2508,6 +2560,25 @@ def _cmd_execute(cmd):
             return "rejected", "no_diag"
         _mark_request("tray")
         return "ok", None
+    if action == "debug":
+        if not DIAG:
+            return "rejected", "no_diag"
+        now = time.time()
+        if cmd["value"] == "off":
+            _debug_until[0] = None
+            _debug_source[0] = None
+            log("debug level: off (by tray)")
+            return "ok", None
+        minutes = cmd.get("minutes", 15)
+        if minutes == 0:
+            _debug_until[0] = float("inf")
+            when = "until off"
+        else:
+            _debug_until[0] = now + minutes * 60
+            when = "%d min" % minutes
+        _debug_source[0] = "tray"
+        log("debug level: on (%s, by tray)" % when)
+        return "ok", None
     if action == "quit":
         _hb_write(_hb_dict(time.time()))      # ack reaches the tray before exit
         threading.Thread(target=_cmd_quit, name="ctl-quit", daemon=True).start()
@@ -2531,6 +2602,7 @@ def _cmd_loop():
     while True:
         time.sleep(0.5)
         try:
+            _debug_expire(time.time())
             for path in commands.pending(str(CMD_DIR)):
                 now = time.time()
                 data, cid = commands.read_command(path)
@@ -2614,7 +2686,7 @@ def _do_transcribe(item):
         if _quiet_run[0] == 3:
             log("WARNING: mic level is low (peak %.4f) - check Windows "
                 "input volume for the microphone" % peak)
-            ui("show", "тихий мікрофон - перевірте рівень входу", True)
+            ui("show", _T("core.quiet_mic"), True)
     elif _quiet_run[0] < 3:
         _quiet_run[0] = 0
     if text and is_filler(text, dur, peak):
@@ -2638,7 +2710,7 @@ def dispatcher_worker():
         if item is None:
             _out_q.put(None)
             continue
-        ui("work", "... розпізнаю")
+        ui("work", _T("core.working"))
         fut = pool.submit(_do_transcribe, item)
         _pending[fut] = _prog["disp"] = time.time()
         _out_q.put(fut)
@@ -2682,7 +2754,7 @@ def paster_worker():
                     # Текст уже розпізнано - не губити його мовчки.
                     log("ERROR paste failed (%s), text was: %s" % (exc, text))
                     _note_err("paste")
-                    ui("error", "не вдалося вставити - буфер зайнятий")
+                    ui("error", _T("core.insert_fail"))
                     beep("error")
                     time.sleep(0.5)
                     continue
@@ -2697,13 +2769,13 @@ def paster_worker():
         except Exception as exc:
             log("ERROR transcribe: %s" % exc)
             _note_err("asr")
-            ui("error", "помилка розпізнавання")
+            ui("error", _T("core.recog_error"))
             beep("error")
             time.sleep(1.0)
         finally:
             _pending.pop(fut, None)
             if _active and _out_q.empty():
-                ui("idle", "* диктування")
+                ui("idle", _T("core.idle"))
 
 
 _voice_end = {}     # seq -> time of the last voiced block (U2)
@@ -2798,7 +2870,7 @@ def segmenter_worker():
                     phrase = list(preroll)
                     preroll.clear()
                     silence = 0.0
-                    ui("speech", "* говорите")
+                    ui("speech", _T("core.speak"))
             else:
                 voiced = 0
         else:
@@ -2813,7 +2885,7 @@ def segmenter_worker():
             if silence >= SILENCE_TAIL or dur >= MAX_PHRASE:
                 flush()
                 if _active:
-                    ui("work", "... розпізнаю")
+                    ui("work", _T("core.working"))
 
 
 def idle_watchdog():
@@ -2836,11 +2908,11 @@ def idle_watchdog():
             warned[0] = True
             # Плавно гасне: від 0.92 до 0.2 за останні секунди.
             k = max(0.0, min(1.0, left / IDLE_WARN))
-            ui("fade", "вимикаюсь через %d с - скажіть щось" % int(left + 0.9),
+            ui("fade", _T("core.fade", s=int(left + 0.9)),
                True, 0.2 + 0.72 * k)
         elif warned[0]:
             warned[0] = False
-            ui("idle", "* диктування")
+            ui("idle", _T("core.idle"))
 
 
 def start_dictation():
@@ -2861,7 +2933,7 @@ def start_dictation():
         except Exception as exc:
             log("ERROR microphone: %s" % exc)
             _note_err("mic")
-            ui("error", "нет микрофона")
+            ui("error", _T("core.no_mic"))
             beep("error")
             _stream = None
             return
@@ -2879,7 +2951,7 @@ def start_dictation():
         except Exception:
             pass
     beep("on")
-    ui("idle", "* диктування увімкнено")
+    ui("idle", _T("core.on"))
 
 
 def _log_session_summary():
@@ -2925,7 +2997,7 @@ def stop_dictation():
     log("dictation OFF")
     _log_session_summary()
     beep("off")
-    ui("off", "диктування вимкнено")
+    ui("off", _T("core.off"))
     threading.Timer(1.6, lambda: _ui and _ui.hide()).start()
 
 
@@ -2971,9 +3043,9 @@ def cycle_language():
         _forced_lang[0] = nxt
         label = nxt.upper() if nxt else "АВТО"
         log("forced language -> %s" % (nxt or "auto"))
-        ui("work", "мова: %s" % label)
+        ui("work", _T("core.lang", label=label))
         threading.Timer(
-            1.8, lambda: ui("idle", "* диктування") if _active
+            1.8, lambda: ui("idle", _T("core.idle")) if _active
             else (_ui and _ui.hide())).start()
         beep("ok")
     except Exception as exc:
@@ -3198,7 +3270,7 @@ def main():
     _ui = Badge()
     log("ready")
     _phase[0] = "ready"
-    ui("off", "Диктування: %s" % registered[0])
+    ui("off", _T("core.mode_state", state=registered[0]))
     threading.Timer(3.0, lambda: _ui and _ui.hide()).start()
     _ui.run()
 

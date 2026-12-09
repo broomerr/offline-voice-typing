@@ -82,5 +82,25 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(acks[-1]["id"], "id9")
 
 
+class DebugExpiryTests(unittest.TestCase):
+
+    def test_fifteen_minutes_then_expired(self):
+        until = 1000.0 + 15 * 60
+        self.assertFalse(commands.debug_expired(until, until - 1))
+        self.assertTrue(commands.debug_expired(until, until))
+
+    def test_until_off_never_expires(self):
+        self.assertFalse(commands.debug_expired(float("inf"), 10 ** 12))
+
+    def test_off_is_not_expired(self):
+        self.assertFalse(commands.debug_expired(None, 10 ** 12))
+
+    def test_minutes_validated(self):
+        ok = dict(cmd(action="debug", value="on", minutes=15))
+        self.assertEqual(commands.check(ok, PID, CT, NOW), (None, None))
+        bad = dict(cmd(action="debug", value="on", minutes=7))
+        self.assertEqual(commands.check(bad, PID, CT, NOW), ("rejected", "bad"))
+
+
 if __name__ == "__main__":
     unittest.main()

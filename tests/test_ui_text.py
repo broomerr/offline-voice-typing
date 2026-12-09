@@ -49,5 +49,18 @@ class UiTextTests(unittest.TestCase):
             del ui_text.STRINGS["en"]["tmp.bad"]
 
 
+class CoreKeysTests(unittest.TestCase):
+
+    def test_every_core_key_used_exists_in_all_languages(self):
+        import re as _re
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "dictate.py"),
+                   encoding="utf-8").read()
+        keys = set(_re.findall(r'_T\("([a-z_.]+)"', src))
+        self.assertTrue(keys, "no _T keys found in dictate.py")
+        for lang in ui_text.LANGS:
+            for k in keys:
+                self.assertIn(k, ui_text.STRINGS[lang], (lang, k))
+
+
 if __name__ == "__main__":
     unittest.main()
