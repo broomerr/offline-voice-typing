@@ -54,6 +54,8 @@ S_EN = {
     "err.mic": "microphone", "err.paste": "paste", "err.asr": "recognition",
     "tip.format": "Dictation: {state}",
     "tip.outside": "started outside the tray",
+    "tip.debug": "debug {m} min",
+    "tip.debug_on": "debug on",
     "note.marked": "Marked",
     "note.mark_ignored": "Mark not confirmed",
     "note.stale": "That choice was out of date",
@@ -551,10 +553,13 @@ def derive(c):
     return "off", {}
 
 
-def tooltip(state_text, model, outside):
-    """<= 127 chars; the model name is truncated first."""
+def tooltip(state_text, model, outside, debug=None):
+    """<= 127 chars; the model name is truncated first. debug: None or the
+    text of the debug line (tip.debug), shown on the second line."""
     head = T("tip.format", state=state_text)
     tail = T("tip.outside") if outside else ""
+    if debug:
+        tail = (tail + "\n" + debug) if tail else debug
     parts = [head]
     if model:
         parts.append(model)
@@ -965,7 +970,7 @@ class Tray:
         if key in ("stopping", "restarting"):
             icon_id = self.cur_icon
         sig = (key, tuple(sorted(kw.items())), icon_id, model, self.outside())
-        tip = tooltip(text, model, self.outside())
+        tip = tooltip(text, model, self.outside(), self.debug_tip())
         if sig != self.last_state_sig:
             old = self.state
             self.state, self.state_text = key, text
@@ -1373,6 +1378,15 @@ class Tray:
         if a.get("reason"):
             result += " (" + a["reason"] + ")"
         return ui_text.t(lang, "menu.last_ack", action=a.get("action") or "?", result=result)
+
+    def debug_tip(self):
+        """Tooltip line while the debug level is on (spec: tip.debug)."""
+        dbg = (self.status or {}).get("debug") or {}
+        if not dbg.get("on"):
+            return None
+        if dbg.get("hold") or dbg.get("left_s") is None:
+            return T("tip.debug_on")
+        return T("tip.debug", m=max(1, round(dbg["left_s"] / 60)))
 
     def debug_item(self, enabled, diag_on, seq):
         """Debug submenu (spec 2.4 B6 / menu 3): state from the core's status.
