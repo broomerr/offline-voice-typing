@@ -91,5 +91,6 @@ def language_summary(entry, user_langs):
     if extra:
         text += " +%d" % extra
     if missing:
-        text += " · no " + " ".join(missing)
+        sep = " · " if text else ""
+        text += sep + "no " + " ".join(missing)
     return text.strip()

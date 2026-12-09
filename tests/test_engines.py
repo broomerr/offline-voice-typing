@@ -119,5 +119,14 @@ class LanguageSummaryTests(unittest.TestCase):
                          "ru en · no uk")
 
 
+class NoLanguageSummaryTests(unittest.TestCase):
+
+    def test_engine_without_listed_languages(self):
+        canary = {"languages": []}
+        self.assertEqual(engines.language_summary(canary, ["uk", "ru", "en"]),
+                         "no uk ru en")
+
+
+
 if __name__ == "__main__":
     unittest.main()

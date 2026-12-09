@@ -27,6 +27,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import languages  # noqa: E402  (stdlib only, same folder)
+import engines  # noqa: E402
+import ui_text  # noqa: E402
 import time
 from ctypes import wintypes as wt
 from pathlib import Path
@@ -112,6 +114,7 @@ PBT_RESUME = (0x7, 0x12)
 ID_HEADER, ID_DICTATION, ID_DEBUG, ID_MARK, ID_MODEL, ID_MODEL1 = 1, 2, 3, 4, 5, 51
 ID_OPEN_LOG, ID_OPEN_FOLDER, ID_RESTART, ID_EXIT = 6, 7, 8, 9
 ID_LANG, ID_LANG_BASE = 10, 100          # 100+i = language checkbox i
+ID_MODEL_DETAILS, ID_MODEL_BASE = 52, 60  # 60+i = registry engine i (grey, info only)
 YOUNG_S = 60.0
 LAUNCH_MARK_S = 90.0
 ICON_IDS = ("ring_grey", "ring_amber", "stripes", "x_red", "bang_red", "bar_orange",
@@ -1231,7 +1234,7 @@ class Tray:
             {"id": ID_DEBUG, "label": T("menu.debug", state=T("debug.off")), "enabled": False},
             {"id": ID_MARK, "label": mark_label, "enabled": bool(verified and diag_on and not seq)},
             {"id": ID_MODEL, "label": T("menu.model"), "enabled": True,
-             "sub": [{"id": ID_MODEL1, "label": mid or "-", "enabled": False, "checked": bool(mid)}]},
+             "sub": self.model_submenu()},
             {"id": ID_LANG, "label": "Languages (cloud only)", "enabled": True,
              "sub": [{"id": ID_LANG_BASE + i, "label": code.upper(), "enabled": True,
                       "checked": code in cur_langs}
@@ -1329,6 +1332,8 @@ class Tray:
         self.log("command %s (%s) via %s" % (cid, it["label"].split("\t")[0], via))
         if cid >= ID_LANG_BASE:
             self.toggle_language(cid - ID_LANG_BASE)
+        elif cid == ID_MODEL_DETAILS:
+            self.show_model_details()
         elif cid == ID_DICTATION:
             active = bool((self.status or {}).get("active"))
             self.send_command("dictation", "off" if active else "on")
@@ -1367,6 +1372,81 @@ class Tray:
         os.replace(tmp, cmd_dir / name)
         self.log("command %s %s sent (id %s)" % (action, value or "", cid))
         return cid
+
+    def ui_lang(self):
+        """UI_LANG from settings.txt (en|ru|uk|auto); auto = system UI language."""
+        try:
+            setting = read_settings(self.app).get("UI_LANG", "auto")
+        except Exception:
+            setting = "auto"
+        try:
+            langid = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+        except Exception:
+            langid = None
+        return ui_text.detect_lang(setting, langid)
+
+    def hub_dir(self):
+        """Same rule as the core's _hf_cache_dir (read-only)."""
+        for name in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+            if os.environ.get(name):
+                return Path(os.environ[name])
+        return Path(os.environ.get("HF_HOME") or (self.app / "models")) / "hub"
+
+    def registry(self):
+        reg, warns = engines.load(str(self.app / "engines.json"))
+        for w in warns:
+            self.log("engines.json: %s" % w)
+        return reg
+
+    def current_engine_entry(self, reg):
+        cur = ((self.status or {}).get("engine") or {}).get("id")
+        for e in (reg or {}).get("engines", []):
+            if e["load"].get("name") == cur or e["id"] == cur:
+                return e
+        return None
+
+    def model_submenu(self):
+        """Registry list (engine-registry 1.3): current checked, others grey with
+        the first failing reason. Nothing here switches the engine."""
+        lang = self.ui_lang()
+        reg = self.registry()
+        if reg is None:
+            return [{"id": ID_MODEL1, "label": ui_text.t(lang, "menu.model_none"),
+                     "enabled": False}]
+        cur = self.current_engine_entry(reg)
+        langs = self.lang_selection()
+        items = []
+        for i, e in enumerate(reg["engines"]):
+            ok, why = engines.selectable(e, self.hub_dir())
+            summary = engines.language_summary(e, langs)
+            label = e["display"] + (" — " + summary if summary else "")
+            is_cur = e is cur
+            if not is_cur and not ok:
+                label += " · " + ui_text.t(lang, {
+                    "needs a separate runtime": "model.needs_runtime",
+                    "not installed": "model.not_installed",
+                    "not tested yet": "model.not_tested"}.get(why, "model.not_tested"))
+            items.append({"id": ID_MODEL_BASE + i, "label": label,
+                          "enabled": False, "checked": is_cur})
+        items.append({"sep": True})
+        items.append({"id": ID_MODEL_DETAILS, "label": ui_text.t(lang, "menu.model_details"),
+                      "enabled": cur is not None})
+        return items
+
+    def show_model_details(self):
+        lang = self.ui_lang()
+        reg = self.registry()
+        e = self.current_engine_entry(reg)
+        if e is None:
+            return
+        load = e.get("load") or {}
+        body = ui_text.t(lang, "model.details_body",
+                         id=e["id"], quant=load.get("quant") or "-",
+                         rev=(load.get("revision") or "-")[:12],
+                         langs=engines.language_summary(e, self.lang_selection()),
+                         report=e.get("lang_report"), streaming=e.get("streaming"),
+                         status=e.get("status"))
+        self.msgbox_now(ui_text.t(lang, "model.details_title") + "\n\n" + body)
 
     def lang_selection(self):
         """Current language set (state/languages.json or the default)."""
