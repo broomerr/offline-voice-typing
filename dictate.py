@@ -1427,12 +1427,22 @@ def _cpu_name():
         return "unavailable(%s)" % (str(exc) or type(exc).__name__)[:40]
 
 
+_app_sha_cache = []
+
+
 def _app_sha():
+    """Хеш файлу, який був на диску при першому виклику (старт процесу),
+    а не при кожному heartbeat: інакше після правки без перезапуску
+    показував би код, який не виконується."""
+    if _app_sha_cache:
+        return _app_sha_cache[0]
     try:
-        return hashlib.sha256(
+        val = hashlib.sha256(
             Path(__file__).resolve().read_bytes()).hexdigest()[:8]
     except Exception as exc:
         return "unavailable(%s)" % (str(exc) or type(exc).__name__)[:30]
+    _app_sha_cache.append(val)
+    return val
 
 
 def _startup_ident():
