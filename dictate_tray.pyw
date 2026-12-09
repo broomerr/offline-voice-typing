@@ -21,6 +21,7 @@ import faulthandler
 import json
 import math
 import os
+import secrets
 import subprocess
 import sys
 
@@ -1224,7 +1225,9 @@ class Tray:
         return [
             {"id": ID_HEADER, "label": head, "enabled": False},
             {"sep": True},
-            {"id": ID_DICTATION, "label": T("menu.dictation"), "enabled": False, "checked": bool(st and st.get("active"))},
+            {"id": ID_DICTATION, "label": T("menu.dictation"),
+             "enabled": bool(verified and not seq and "cmd1" in ((st or {}).get("caps") or [])),
+             "checked": bool(st and st.get("active"))},
             {"id": ID_DEBUG, "label": T("menu.debug", state=T("debug.off")), "enabled": False},
             {"id": ID_MARK, "label": mark_label, "enabled": bool(verified and diag_on and not seq)},
             {"id": ID_MODEL, "label": T("menu.model"), "enabled": True,
@@ -1326,6 +1329,9 @@ class Tray:
         self.log("command %s (%s) via %s" % (cid, it["label"].split("\t")[0], via))
         if cid >= ID_LANG_BASE:
             self.toggle_language(cid - ID_LANG_BASE)
+        elif cid == ID_DICTATION:
+            active = bool((self.status or {}).get("active"))
+            self.send_command("dictation", "off" if active else "on")
         elif cid == ID_MARK:
             self.do_mark()
         elif cid == ID_OPEN_LOG:
@@ -1341,6 +1347,26 @@ class Tray:
                 self.start_sequence("start", self.g_start())
         elif cid == ID_EXIT:
             self.start_sequence("exit", self.g_exit())
+
+    def send_command(self, action, value=None):
+        """Write one command file (state/cmd, spec B-section 2.4). Atomic: a dot
+        temp file, then os.replace; the core ignores dot files."""
+        st = self.status or {}
+        cmd_dir = self.app / "state" / "cmd"
+        cmd_dir.mkdir(parents=True, exist_ok=True)
+        cid = secrets.token_hex(6)
+        name = "%013d-%s.json" % (int(time.time() * 1000), cid)
+        body = {"v": 1, "id": cid, "ts": time.time(),
+                "target_pid": st.get("pid"), "target_ctime": st.get("ctime"),
+                "action": action}
+        if value is not None:
+            body["value"] = value
+        tmp = cmd_dir / ("." + name + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(body, fh)
+        os.replace(tmp, cmd_dir / name)
+        self.log("command %s %s sent (id %s)" % (action, value or "", cid))
+        return cid
 
     def lang_selection(self):
         """Current language set (state/languages.json or the default)."""
