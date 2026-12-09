@@ -26,3 +26,6 @@ _*.log
 _*.cmd
 _*.flag
 _*.mp4
+
+# glossary (личный, не в git; см. glossary.example.tsv)
+glossary.tsv

@@ -1,0 +1,10 @@
+# Глоссарий (Rev 2, слой 1: ручные формы). Скопируйте в glossary.tsv и редактируйте.
+# Колонки разделяются TAB. Списки внутри ячейки разделяются |.
+# Активны только строки state=approved и scope=dictation|both.
+# heard  - как модель слышит слово (латиница или кириллица; 3+ буквы)
+# never  - формы, которые НЕ заменять этой записью (например, "пилон" для Pylontech)
+# Перезапустите программу после правки.
+id	canonical	kind	heard	never	generate	inflect	scope	hint	state	promoted	note
+victron	Victron	brand	victoron|vectron		no	strip	dictation	yes	approved		пример
+victron-energy	Victron Energy	brand	victoron energy|victor energy		no	strip	dictation	yes	approved		пример: фраза не даёт заменить одиночное "Виктор"
+pylontech	Pylontech	brand	pilan tech|pylon tech|piland tech|pylontec	пилон	no	strip	dictation	yes	approved		пример never

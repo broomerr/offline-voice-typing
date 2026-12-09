@@ -38,12 +38,15 @@ import keyboard
 import pyperclip
 import tkinter as tk
 
+import glossary
+
 BASE_DIR = Path(__file__).resolve().parent
 LOG_FILE = BASE_DIR / "dictate.log"
 KEY_FILE = BASE_DIR / "api_key.txt"
 SETTINGS_FILE = BASE_DIR / "settings.txt"
 LAST_WAV = BASE_DIR / "last_phrase.wav"
 REPL_FILE = BASE_DIR / "replacements.txt"
+GLOSSARY_FILE = BASE_DIR / "glossary.tsv"
 
 _settings = {}
 if SETTINGS_FILE.exists():
@@ -931,10 +934,17 @@ def _log_terms():
         log("WARNING terms check failed: %s" % exc)
 
 
+GLOSSARY, GLOSSARY_WARN = glossary.load(GLOSSARY_FILE)
+for _w in GLOSSARY_WARN:
+    log("WARNING glossary.tsv: %s" % _w)
+log("glossary: %d active entries (hand forms only)" % len(GLOSSARY))
+
+
 def fix_terms(text):
     for rx, rep in REPLACEMENTS:
         text = rx.sub(rep, text)
-    return text
+    # Глоссарій після replacements.txt: ручне правило має перевагу.
+    return glossary.apply(text, GLOSSARY)
 
 
 def is_filler(text, dur, peak):
