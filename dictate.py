@@ -39,6 +39,8 @@ import pyperclip
 import tkinter as tk
 
 import glossary
+import audio_rules
+from segmenter import PhraseSegmenter
 
 BASE_DIR = Path(__file__).resolve().parent
 LOG_FILE = BASE_DIR / "dictate.log"
@@ -146,9 +148,18 @@ PRE_ROLL_SEC = 0.30
 MIN_PEAK = float(cfg("MIN_PEAK", "0.010"))       # жорстка нижня межа
 PEAK_SNR = float(cfg("PEAK_SNR", "8.0"))         # пік фрази / рівень шуму
 MIN_VOICED = float(cfg("MIN_VOICED", "0.45"))
+# Silero VAD (vad.py): рішення "мова / не мова" перед розпізнаванням.
+VAD_ON_CFG = cfg("VAD", "1").strip().lower() not in ("0", "no", "off", "")
+VAD_MODEL = BASE_DIR / "models" / "silero" / "silero_vad.onnx"
+VAD_ON = float(cfg("VAD_ON", "0.5"))          # відкрити фразу: p >= VAD_ON
+VAD_OFF = float(cfg("VAD_OFF", "0.35"))       # тримати відкритою: p >= VAD_OFF
+VAD_PHRASE_MIN = float(cfg("VAD_PHRASE_MIN", "0.6"))  # фраза без мови відкидається
 ABS_FLOOR = float(cfg("ABS_FLOOR", "0.004"))
 SNR_FACTOR = float(cfg("SNR_FACTOR", "3.5"))
 TARGET_PEAK = 0.5
+# "phrase": кожна фраза до TARGET_PEAK (вибрано бенчмарком); "speech": один
+# підсилювач від рівня мови мікрофона (audio_rules.phrase_gain).
+GAIN_MODE = cfg("GAIN_MODE", "phrase").strip().lower()
 MAX_GAIN = float(cfg("MAX_GAIN", "25.0"))
 
 # Діагностика (див. розділ "diagnostics" нижче). Лише журнали і дампи,
@@ -201,6 +212,7 @@ STATUS_PERIOD, _STATUS_PERIOD_BAD = _read_status_period()
 FILLERS = {
     "дякую", "дякую!", "дякую.", "дякуємо", "спасибо", "спасибо.",
     "спасибо!", "спасибо за просмотр", "спасибо за внимание",
+    "дякую за перегляд", "дякую за перегляд!", "дякую за перегляд.",
     "thank you", "thank you.", "thanks", "thanks for watching",
     "so", "so.", "you", "bye", "bye.", "продовження далі", "субтитри",
     "субтитры", "редактор субтитров", "так", "так.", "да", "да.",
@@ -1047,21 +1059,8 @@ def fix_terms(text):
 
 
 def is_filler(text, dur, peak):
-    """A lone stock phrase on a short/quiet segment is a hallucination,
-    not speech. Real deliberate 'Дякую' is louder and rarely alone."""
-    clean = text.strip().strip('"«»').lower()
-    # Whisper позначає немовні звуки як *breath*, *ahem*, [music], (кашель).
-    # Це не текст, а ремарка субтитрів - ніколи не вставляти.
-    if re.fullmatch(r"[\*\[\(][^\*\]\)]{1,40}[\*\]\)][\.\s]*", clean):
-        return True
-    if clean.rstrip(".!…") in ("продолжение следует", "продовження далі",
-                               "to be continued", "fortsetzung folgt"):
-        return True
-    if clean not in FILLERS:
-        return False
-    # Поріг гучності теж відносний: при тихому мікрофоні фіксовані 0.07
-    # вбивали справжні короткі слова ("Так", "Да").
-    return dur < 2.0 or peak < 0.55 * _peak_ref[0]
+    """Hallucination check (rules in audio_rules.py)."""
+    return audio_rules.is_filler(text, dur, peak, _peak_ref[0], FILLERS)
 
 
 def archive(data, text):
@@ -1090,7 +1089,8 @@ def archive(data, text):
 #  * кожна проба в try/except: діагностика не має права зламати диктування.
 # 15 с звуку лежать лише в пам'яті; на диск потрапляють тільки при "мітці"
 # (audio.wav у logs/marks/<час>/ - там ваша мова).
-RING_N = 15 * SAMPLE_RATE          # 15 с, int16 mono на частоті захоплення
+MARK_BEFORE = min(120.0, max(5.0, float(cfg("MARK_BEFORE", "15"))))
+RING_N = int(MARK_BEFORE * SAMPLE_RATE)   # MARK_BEFORE с, int16 mono на частоті захоплення
 HB_EVERY = 5.0                     # період heartbeat, с
 AUTO_MARK_GAP = 300.0              # авто-мітка одного виду - не частіше за 5 хв
 _I16 = 32767.0
@@ -2652,7 +2652,8 @@ def lower_first(text):
 
 def _do_transcribe(item):
     audio, dur, peak, voiced_sec, seq, cut_at = item
-    gain = min(TARGET_PEAK / peak, MAX_GAIN) if peak > 0 else 1.0
+    gain = audio_rules.gain_for_phrase(peak, _peak_ref[0], GAIN_MODE,
+                                       TARGET_PEAK, MAX_GAIN)
     loud = np.clip(audio * gain, -1.0, 1.0)
     data = wav_bytes(loud)
     t0 = time.time()
@@ -2781,111 +2782,77 @@ def paster_worker():
 _voice_end = {}     # seq -> time of the last voiced block (U2)
 
 
+def _load_vad():
+    """Silero VAD. Модель не качається сама: лише з models/silero/. Без неї
+    сегментатор працює за рівнем енергії (як раніше)."""
+    if not VAD_ON_CFG:
+        return None
+    try:
+        import vad as _vad_mod
+        if not VAD_MODEL.is_file():
+            log("VAD: model not found (%s) - energy gate used" % VAD_MODEL)
+            return None
+        v = _vad_mod.SileroVAD(VAD_MODEL)
+        log("VAD: Silero ready (%s)" % VAD_MODEL.name)
+        return v
+    except Exception as exc:
+        log("WARNING VAD failed to load, energy gate used: %s" % exc)
+        return None
+
+
+def _seg_cfg():
+    return dict(min_phrase=MIN_PHRASE, max_phrase=MAX_PHRASE,
+                pre_roll_sec=PRE_ROLL_SEC, silence_tail=SILENCE_TAIL,
+                min_voiced=MIN_VOICED, abs_floor=ABS_FLOOR,
+                snr_factor=SNR_FACTOR, min_peak=MIN_PEAK, peak_snr=PEAK_SNR,
+                vad_on=VAD_ON, vad_off=VAD_OFF,
+                vad_phrase_min=VAD_PHRASE_MIN)
+
+
 def segmenter_worker():
-    """Cuts the incoming stream into phrases at natural pauses."""
-    floor = [None]
+    """Cuts the incoming stream into phrases (segmenter.py: Silero VAD or the
+    energy gate). This loop only turns its events into UI and queue actions."""
     last = [None]   # (seq, коли фразу відрізали) - для склейки після паузи
-    preroll = deque(maxlen=max(1, int(PRE_ROLL_SEC / BLOCK_SEC)))
-    phrase = []
-    voiced = 0
-    voiced_sec = 0.0
-    silence = 0.0
-    speaking = False
-    last_voiced_t = 0.0
-
-    def flush():
-        nonlocal phrase, speaking, silence, voiced, voiced_sec
-        if phrase:
-            audio = np.concatenate(phrase)
-            dur = len(audio) / float(SAMPLE_RATE)
-            peak = float(np.abs(audio).max()) if audio.size else 0.0
-            # Поріг відносний до шуму, а не фіксований: інакше падіння
-            # рівня мікрофона мовчки з'їдає слова (див. коментар до PEAK_SNR).
-            noise = floor[0] if floor[0] else 0.0
-            gate = max(MIN_PEAK, noise * PEAK_SNR)
-            if dur < MIN_PHRASE:
-                _stats["drop"] += 1
-                log("drop: too short %.2fs peak=%.4f" % (dur, peak))
-            elif peak < gate:
-                _stats["drop"] += 1
-                log("drop: too quiet %.2fs peak=%.4f gate=%.4f noise=%.4f"
-                    % (dur, peak, gate, noise))
-            elif voiced_sec < MIN_VOICED:
-                _stats["drop"] += 1
-                log("drop: only %.2fs voiced in %.2fs peak=%.4f"
-                    % (voiced_sec, dur, peak))
-            else:
-                _seq[0] += 1
-                if len(_voice_end) > 200:
-                    _voice_end.clear()
-                _voice_end[_seq[0]] = last_voiced_t
-                _last_voice[0] = time.time()
-                last[0] = (_seq[0], time.time())
-                _tx_q.put((audio, dur, peak, voiced_sec, _seq[0],
-                           time.time()))
-        phrase = []
-        speaking = False
-        silence = 0.0
-        voiced = 0
-        voiced_sec = 0.0
-
+    seg = PhraseSegmenter(vad=_load_vad(), **_seg_cfg())
     while True:
         block = _audio_q.get()
         if block is None:
-            flush()
-            floor[0] = None
-            preroll.clear()
+            _handle_seg_events(seg.end(), last)
             _gate["speaking"] = False       # діагностика
             _gate["thr"] = _gate["floor"] = None
             continue
         _gate["t"] = time.time()            # діагностика: сегментер живий
-        _gate["speaking"] = speaking
-        rms = float(np.sqrt(np.mean(block ** 2)))
-        # Рівень шуму має падати швидко і зростати майже ніколи. Інакше
-        # довга гучна мова сама задирає поріг, і короткі слова після неї
-        # відкидаються як тиша - у логах це були втрачені сегменти
-        # з піком 0.12 і навіть 0.30.
-        if floor[0] is None:
-            floor[0] = rms
-        elif rms < floor[0]:
-            floor[0] = 0.85 * floor[0] + 0.15 * rms
-        else:
-            floor[0] = 0.9995 * floor[0] + 0.0005 * rms
-        thr = max(ABS_FLOOR, floor[0] * SNR_FACTOR)
-        _gate["floor"] = floor[0]           # діагностика
-        _gate["thr"] = thr
-        if not speaking:
-            preroll.append(block)
-            if rms > thr:
-                voiced += 1
-                if voiced >= 2:
-                    speaking = True
-                    last_voiced_t = time.time()
-                    # Мова поновилася швидко після попередньої фрази -
-                    # значить то була пауза на подумати, а не крапка.
-                    if last[0] and time.time() - last[0][1] < JOIN_WINDOW:
-                        with _cont_lock:
-                            _cont[last[0][0]] = True
-                    last[0] = None
-                    phrase = list(preroll)
-                    preroll.clear()
-                    silence = 0.0
-                    ui("speech", _T("core.speak"))
-            else:
-                voiced = 0
-        else:
-            phrase.append(block)
-            if rms > thr:
-                silence = 0.0
-                voiced_sec += BLOCK_SEC
-                last_voiced_t = time.time()
-            else:
-                silence += BLOCK_SEC
-            dur = len(phrase) * BLOCK_SEC
-            if silence >= SILENCE_TAIL or dur >= MAX_PHRASE:
-                flush()
-                if _active:
-                    ui("work", _T("core.working"))
+        _gate["speaking"] = seg.speaking
+        _gate["floor"] = seg.floor
+        _handle_seg_events(seg.feed(block), last)
+
+
+def _handle_seg_events(events, last):
+    for kind, obj in events:
+        if kind == "start":
+            # Мова поновилася швидко після попередньої фрази -
+            # значить то була пауза на подумати, а не крапка.
+            if last[0] and time.time() - last[0][1] < JOIN_WINDOW:
+                with _cont_lock:
+                    _cont[last[0][0]] = True
+            last[0] = None
+            ui("speech", _T("core.speak"))
+        elif kind == "phrase":
+            _seq[0] += 1
+            if len(_voice_end) > 200:
+                _voice_end.clear()
+            _voice_end[_seq[0]] = obj.last_voiced_t
+            _last_voice[0] = time.time()
+            last[0] = (_seq[0], time.time())
+            _tx_q.put((obj.audio, obj.dur, obj.peak, obj.voiced_sec,
+                       _seq[0], time.time()))
+            if _active:
+                ui("work", _T("core.working"))
+        elif kind == "drop":
+            _stats["drop"] += 1
+            log("drop: " + obj)
+            if _active:
+                ui("work", _T("core.working"))
 
 
 def idle_watchdog():

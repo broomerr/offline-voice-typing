@@ -1,0 +1,176 @@
+pipeline	clip	kind	group	wer	phrases	secs	ref	hyp
+baseline-energy-phrase-gain	compare-round1-vol94/2026-12-09_13-45-48	speech	clean	0.111	1	3.7	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычную русскую речь.
+baseline-energy-phrase-gain	compare-round1-vol94/2026-12-09_13-46-02	speech	clean	0.000	1	1.4	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.
+baseline-energy-phrase-gain	compare-round1-vol94/2026-12-09_13-46-26	speech	clean	0.000	1	1.49	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.
+baseline-energy-phrase-gain	compare-round1-vol94/2026-12-09_13-46-45	speech	clean	0.100	1	1.74	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Завтра зранку я зателефоную до магазину і замовлю нову клавіатурну.
+baseline-energy-phrase-gain	compare-round1-vol94/2026-12-09_13-47-03	speech	clean	0.917	2	2.74	Today we are testing how accurately the program recognizes plain English speech.	Uh today we are testing you Hmm Today we are testing how accurately the program
+baseline-energy-phrase-gain	compare-round1-vol94/2026-12-09_13-47-24	speech	clean	0.083	1	1.74	Today we are testing how accurately the program recognizes plain English speech.	Today we are testing how accurately the program recognize plain English speech.
+baseline-energy-phrase-gain	compare-round1-vol94/2026-12-09_13-47-39	speech	clean	0.000	1	1.5	Please send me the invoice for the battery charger before Friday afternoon.	Please send me the invoice for the battery charger before Friday afternoon.
+baseline-energy-phrase-gain	compare-round1-vol94/2026-12-09_13-47-54	speech	clean	0.667	2	2.56	Нам потрібен інвертор Victron Energy на п'ять кіловат і два акумулятори.	Нам потребен инвертор Викторон. Energy на пять киловатт и два аккумулятора.
+baseline-energy-phrase-gain	compare-round2-vol55/2026-12-09_13-50-09	speech	clean	0.222	1	1.42	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычную узкую речь.
+baseline-energy-phrase-gain	compare-round2-vol55/2026-12-09_13-50-22	speech	clean	0.000	1	1.27	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.
+baseline-energy-phrase-gain	compare-round2-vol55/2026-12-09_13-50-36	speech	clean	0.556	1	1.95	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сегодня мы перевіряем, наскільки точно программа разпизная українську мову.
+baseline-energy-phrase-gain	compare-round2-vol55/2026-12-09_13-50-49	speech	clean	0.200	1	1.38	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Завтра з ранку я зателефоную до магазину і замовлю нову клавіатуру.
+baseline-energy-phrase-gain	compare-round2-vol55/2026-12-09_13-50-59	speech	clean	0.167	1	1.47	Today we are testing how accurately the program recognizes plain English speech.	Today we are testing how accurately the program recognized plain English.
+baseline-energy-phrase-gain	compare-round2-vol55/2026-12-09_13-51-14	speech	clean	0.750	1	1.25	Please send me the invoice for the battery charger before Friday afternoon.	Before Friday afternoon.
+baseline-energy-phrase-gain	compare-round2-vol55/2026-12-09_13-51-27	speech	clean	0.750	1	1.32	Нам потрібен інвертор Victron Energy на п'ять кіловат і два акумулятори.	Нам потребен инвертор Electron Energy на 5 кВт и 2 аккумулятора.
+baseline-energy-phrase-gain	compare-round1-vol94/2026-12-09_13-45-48+noise10dB	speech	noisy	0.444	1	1.33	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычное вещи.
+baseline-energy-phrase-gain	compare-round1-vol94/2026-12-09_13-46-02+noise10dB	speech	noisy	0.917	2	1.7	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить молоко. You think you're having that one with me, huh?
+baseline-energy-phrase-gain	compare-round1-vol94/2026-12-09_13-46-26+noise10dB	speech	noisy	1.000	2	1.74	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сегодня мы переверяем английский куча.
+baseline-energy-phrase-gain	compare-round1-vol94/2026-12-09_13-46-45+noise10dB	speech	noisy	1.000	1	1.73	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Well not the ones and
+baseline-energy-phrase-gain	silence/zeros-8s	silence	silence		0	0.0		
+baseline-energy-phrase-gain	silence/white-0.005	silence	silence		0	0.0		
+baseline-energy-phrase-gain	silence/white-0.013	silence	silence		0	0.0		
+baseline-energy-phrase-gain	silence/white-0.030	silence	silence		0	0.0		
+baseline-energy-phrase-gain	silence/hum-50hz	silence	silence		0	0.0		
+baseline-energy-phrase-gain	clicks/keyboard-8s	silence	silence		0	0.0		
+energy-speech-gain	compare-round1-vol94/2026-12-09_13-45-48	speech	clean	0.111	1	1.4	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычную русскую речь.
+energy-speech-gain	compare-round1-vol94/2026-12-09_13-46-02	speech	clean	0.000	1	1.3	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.
+energy-speech-gain	compare-round1-vol94/2026-12-09_13-46-26	speech	clean	0.000	1	1.65	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.
+energy-speech-gain	compare-round1-vol94/2026-12-09_13-46-45	speech	clean	0.100	1	1.76	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Завтра зранку я зателефоную до магазину і замовлю нову клавіатурну.
+energy-speech-gain	compare-round1-vol94/2026-12-09_13-47-03	speech	clean	0.917	2	2.98	Today we are testing how accurately the program recognizes plain English speech.	Uh today we are testing you Hmm today we are testing how accurately the program
+energy-speech-gain	compare-round1-vol94/2026-12-09_13-47-24	speech	clean	0.083	1	1.71	Today we are testing how accurately the program recognizes plain English speech.	Today we are testing how accurately the program recognize plain English speech.
+energy-speech-gain	compare-round1-vol94/2026-12-09_13-47-39	speech	clean	0.000	1	1.23	Please send me the invoice for the battery charger before Friday afternoon.	Please send me the invoice for the battery charger before Friday afternoon.
+energy-speech-gain	compare-round1-vol94/2026-12-09_13-47-54	speech	clean	0.667	2	2.25	Нам потрібен інвертор Victron Energy на п'ять кіловат і два акумулятори.	Нам потребен инвертор Викторон. Energy на пять киловатт и два аккумулятора.
+energy-speech-gain	compare-round2-vol55/2026-12-09_13-50-09	speech	clean	0.222	1	1.46	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычную узкую речь.
+energy-speech-gain	compare-round2-vol55/2026-12-09_13-50-22	speech	clean	0.000	1	1.45	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.
+energy-speech-gain	compare-round2-vol55/2026-12-09_13-50-36	speech	clean	0.667	1	1.42	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сегодня мы переверяем, наскільки точно программа распизнает украинскую мову.
+energy-speech-gain	compare-round2-vol55/2026-12-09_13-50-49	speech	clean	0.200	1	1.3	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Завтра з ранку я зателефоную до магазину і замовлю нову клавіатуру.
+energy-speech-gain	compare-round2-vol55/2026-12-09_13-50-59	speech	clean	0.167	1	1.29	Today we are testing how accurately the program recognizes plain English speech.	Today we are testing how accurately the program recognized plain English.
+energy-speech-gain	compare-round2-vol55/2026-12-09_13-51-14	speech	clean	0.250	1	2.03	Please send me the invoice for the battery charger before Friday afternoon.	The invoice for the battery charger before Friday afternoon.
+energy-speech-gain	compare-round2-vol55/2026-12-09_13-51-27	speech	clean	0.750	1	1.6	Нам потрібен інвертор Victron Energy на п'ять кіловат і два акумулятори.	Нам потребен инвертор Electro Energy на 5 кВт и 2 аккумулятора.
+energy-speech-gain	compare-round1-vol94/2026-12-09_13-45-48+noise10dB	speech	noisy	0.444	1	2.02	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычное вещество.
+energy-speech-gain	compare-round1-vol94/2026-12-09_13-46-02+noise10dB	speech	noisy	1.000	2	2.18	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить на мой. You think you're having that one with me, huh?
+energy-speech-gain	compare-round1-vol94/2026-12-09_13-46-26+noise10dB	speech	noisy	1.000	2	2.25	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сегодня мы переверяем английский куча.
+energy-speech-gain	compare-round1-vol94/2026-12-09_13-46-45+noise10dB	speech	noisy	1.000	1	1.31	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Well not the ones and
+energy-speech-gain	silence/zeros-8s	silence	silence		0	0.0		
+energy-speech-gain	silence/white-0.005	silence	silence		0	0.0		
+energy-speech-gain	silence/white-0.013	silence	silence		0	0.0		
+energy-speech-gain	silence/white-0.030	silence	silence		0	0.0		
+energy-speech-gain	silence/hum-50hz	silence	silence		0	0.0		
+energy-speech-gain	clicks/keyboard-8s	silence	silence		0	0.0		
+vad-speech-gain	compare-round1-vol94/2026-12-09_13-45-48	speech	clean	0.111	1	1.15	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычную русскую речь.
+vad-speech-gain	compare-round1-vol94/2026-12-09_13-46-02	speech	clean	0.000	1	2.27	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.
+vad-speech-gain	compare-round1-vol94/2026-12-09_13-46-26	speech	clean	0.000	1	1.42	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.
+vad-speech-gain	compare-round1-vol94/2026-12-09_13-46-45	speech	clean	0.000	1	1.39	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.
+vad-speech-gain	compare-round1-vol94/2026-12-09_13-47-03	speech	clean	0.917	2	2.32	Today we are testing how accurately the program recognizes plain English speech.	Uh today we are testing you Hmm today we are testing how accurately the program
+vad-speech-gain	compare-round1-vol94/2026-12-09_13-47-24	speech	clean	0.083	1	2.11	Today we are testing how accurately the program recognizes plain English speech.	Today we are testing how accurately the program recognize plain English speech.
+vad-speech-gain	compare-round1-vol94/2026-12-09_13-47-39	speech	clean	0.000	1	1.54	Please send me the invoice for the battery charger before Friday afternoon.	Please send me the invoice for the battery charger before Friday afternoon.
+vad-speech-gain	compare-round1-vol94/2026-12-09_13-47-54	speech	clean	0.750	1	1.91	Нам потрібен інвертор Victron Energy на п'ять кіловат і два акумулятори.	Нам потребен инвертор Викторон Энерджи на 5 киловатт и два аккумулятора.
+vad-speech-gain	compare-round2-vol55/2026-12-09_13-50-09	speech	clean	0.222	1	1.53	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычную узкую речь.
+vad-speech-gain	compare-round2-vol55/2026-12-09_13-50-22	speech	clean	0.000	1	1.57	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.
+vad-speech-gain	compare-round2-vol55/2026-12-09_13-50-36	speech	clean	0.778	1	1.64	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сегодня мы переверяем, насколько точно программы распизнали украинскую мову.
+vad-speech-gain	compare-round2-vol55/2026-12-09_13-50-49	speech	clean	0.000	1	1.43	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.
+vad-speech-gain	compare-round2-vol55/2026-12-09_13-50-59	speech	clean	0.083	1	1.43	Today we are testing how accurately the program recognizes plain English speech.	Today we are testing how accurately the program recognized plain English speech.
+vad-speech-gain	compare-round2-vol55/2026-12-09_13-51-14	speech	clean	0.000	1	1.62	Please send me the invoice for the battery charger before Friday afternoon.	Please send me the invoice for the battery charger before Friday afternoon.
+vad-speech-gain	compare-round2-vol55/2026-12-09_13-51-27	speech	clean	0.750	1	1.38	Нам потрібен інвертор Victron Energy на п'ять кіловат і два акумулятори.	Нам потребен инвертор Electro Energy на 5 кВт и 2 аккумулятора.
+vad-speech-gain	compare-round1-vol94/2026-12-09_13-45-48+noise10dB	speech	noisy	0.333	1	1.36	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа сознает обычную вещь.
+vad-speech-gain	compare-round1-vol94/2026-12-09_13-46-02+noise10dB	speech	noisy	1.000	1	1.63	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	
+vad-speech-gain	compare-round1-vol94/2026-12-09_13-46-26+noise10dB	speech	noisy	0.889	1	1.94	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сегодня мы переведем обтики точно программы Не украинских момент.
+vad-speech-gain	compare-round1-vol94/2026-12-09_13-46-45+noise10dB	speech	noisy	1.000	1	1.8	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	
+vad-speech-gain	silence/zeros-8s	silence	silence		0	0.0		
+vad-speech-gain	silence/white-0.005	silence	silence		0	0.0		
+vad-speech-gain	silence/white-0.013	silence	silence		0	0.0		
+vad-speech-gain	silence/white-0.030	silence	silence		0	0.0		
+vad-speech-gain	silence/hum-50hz	silence	silence		0	0.0		
+vad-speech-gain	clicks/keyboard-8s	silence	silence		0	0.0		
+vad-phrase-min-0.5	compare-round1-vol94/2026-12-09_13-45-48	speech	clean	0.111	1	0.71	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычную русскую речь.
+vad-phrase-min-0.5	compare-round1-vol94/2026-12-09_13-46-02	speech	clean	0.000	1	1.47	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.
+vad-phrase-min-0.5	compare-round1-vol94/2026-12-09_13-46-26	speech	clean	0.000	1	1.59	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.
+vad-phrase-min-0.5	compare-round1-vol94/2026-12-09_13-46-45	speech	clean	0.000	1	1.59	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.
+vad-phrase-min-0.5	compare-round1-vol94/2026-12-09_13-47-03	speech	clean	0.917	2	3.03	Today we are testing how accurately the program recognizes plain English speech.	Uh today we are testing you Hmm today we are testing how accurately the program
+vad-phrase-min-0.5	compare-round1-vol94/2026-12-09_13-47-24	speech	clean	0.083	1	1.43	Today we are testing how accurately the program recognizes plain English speech.	Today we are testing how accurately the program recognize plain English speech.
+vad-phrase-min-0.5	compare-round1-vol94/2026-12-09_13-47-39	speech	clean	0.000	1	1.72	Please send me the invoice for the battery charger before Friday afternoon.	Please send me the invoice for the battery charger before Friday afternoon.
+vad-phrase-min-0.5	compare-round1-vol94/2026-12-09_13-47-54	speech	clean	0.750	1	2.01	Нам потрібен інвертор Victron Energy на п'ять кіловат і два акумулятори.	Нам потребен инвертор Викторон Энерджи на 5 киловатт и два аккумулятора.
+vad-phrase-min-0.5	compare-round2-vol55/2026-12-09_13-50-09	speech	clean	0.222	1	1.48	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычную узкую речь.
+vad-phrase-min-0.5	compare-round2-vol55/2026-12-09_13-50-22	speech	clean	0.000	1	1.57	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.
+vad-phrase-min-0.5	compare-round2-vol55/2026-12-09_13-50-36	speech	clean	0.778	1	1.61	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сегодня мы переверяем, насколько точно программы распизнали украинскую мову.
+vad-phrase-min-0.5	compare-round2-vol55/2026-12-09_13-50-49	speech	clean	0.000	1	1.36	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.
+vad-phrase-min-0.5	compare-round2-vol55/2026-12-09_13-50-59	speech	clean	0.083	1	1.38	Today we are testing how accurately the program recognizes plain English speech.	Today we are testing how accurately the program recognized plain English speech.
+vad-phrase-min-0.5	compare-round2-vol55/2026-12-09_13-51-14	speech	clean	0.000	1	1.41	Please send me the invoice for the battery charger before Friday afternoon.	Please send me the invoice for the battery charger before Friday afternoon.
+vad-phrase-min-0.5	compare-round2-vol55/2026-12-09_13-51-27	speech	clean	0.750	1	1.61	Нам потрібен інвертор Victron Energy на п'ять кіловат і два акумулятори.	Нам потребен инвертор Electro Energy на 5 кВт и 2 аккумулятора.
+vad-phrase-min-0.5	compare-round1-vol94/2026-12-09_13-45-48+noise10dB	speech	noisy	0.333	1	1.53	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа сознает обычную вещь.
+vad-phrase-min-0.5	compare-round1-vol94/2026-12-09_13-46-02+noise10dB	speech	noisy	1.000	1	2.27	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	
+vad-phrase-min-0.5	compare-round1-vol94/2026-12-09_13-46-26+noise10dB	speech	noisy	0.889	1	2.67	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сегодня мы переведем обтики точно программы Не украинских момент.
+vad-phrase-min-0.5	compare-round1-vol94/2026-12-09_13-46-45+noise10dB	speech	noisy	1.000	1	1.91	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	
+vad-phrase-min-0.5	silence/zeros-8s	silence	silence		0	0.0		
+vad-phrase-min-0.5	silence/white-0.005	silence	silence		0	0.0		
+vad-phrase-min-0.5	silence/white-0.013	silence	silence		0	0.0		
+vad-phrase-min-0.5	silence/white-0.030	silence	silence		0	0.0		
+vad-phrase-min-0.5	silence/hum-50hz	silence	silence		0	0.0		
+vad-phrase-min-0.5	clicks/keyboard-8s	silence	silence		0	0.0		
+vad-phrase-min-0.7	compare-round1-vol94/2026-12-09_13-45-48	speech	clean	0.111	1	1.14	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычную русскую речь.
+vad-phrase-min-0.7	compare-round1-vol94/2026-12-09_13-46-02	speech	clean	0.000	1	2.33	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.
+vad-phrase-min-0.7	compare-round1-vol94/2026-12-09_13-46-26	speech	clean	0.000	1	1.72	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.
+vad-phrase-min-0.7	compare-round1-vol94/2026-12-09_13-46-45	speech	clean	0.000	1	2.34	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.
+vad-phrase-min-0.7	compare-round1-vol94/2026-12-09_13-47-03	speech	clean	0.917	2	2.7	Today we are testing how accurately the program recognizes plain English speech.	Uh today we are testing you Hmm today we are testing how accurately the program
+vad-phrase-min-0.7	compare-round1-vol94/2026-12-09_13-47-24	speech	clean	0.083	1	1.59	Today we are testing how accurately the program recognizes plain English speech.	Today we are testing how accurately the program recognize plain English speech.
+vad-phrase-min-0.7	compare-round1-vol94/2026-12-09_13-47-39	speech	clean	0.000	1	1.68	Please send me the invoice for the battery charger before Friday afternoon.	Please send me the invoice for the battery charger before Friday afternoon.
+vad-phrase-min-0.7	compare-round1-vol94/2026-12-09_13-47-54	speech	clean	0.750	1	1.73	Нам потрібен інвертор Victron Energy на п'ять кіловат і два акумулятори.	Нам потребен инвертор Викторон Энерджи на 5 киловатт и два аккумулятора.
+vad-phrase-min-0.7	compare-round2-vol55/2026-12-09_13-50-09	speech	clean	0.222	1	1.39	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычную узкую речь.
+vad-phrase-min-0.7	compare-round2-vol55/2026-12-09_13-50-22	speech	clean	0.000	1	1.63	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.
+vad-phrase-min-0.7	compare-round2-vol55/2026-12-09_13-50-36	speech	clean	0.778	1	1.54	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сегодня мы переверяем, насколько точно программы распизнали украинскую мову.
+vad-phrase-min-0.7	compare-round2-vol55/2026-12-09_13-50-49	speech	clean	0.000	1	1.49	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.
+vad-phrase-min-0.7	compare-round2-vol55/2026-12-09_13-50-59	speech	clean	0.083	1	1.82	Today we are testing how accurately the program recognizes plain English speech.	Today we are testing how accurately the program recognized plain English speech.
+vad-phrase-min-0.7	compare-round2-vol55/2026-12-09_13-51-14	speech	clean	0.000	1	1.48	Please send me the invoice for the battery charger before Friday afternoon.	Please send me the invoice for the battery charger before Friday afternoon.
+vad-phrase-min-0.7	compare-round2-vol55/2026-12-09_13-51-27	speech	clean	0.750	1	1.42	Нам потрібен інвертор Victron Energy на п'ять кіловат і два акумулятори.	Нам потребен инвертор Electro Energy на 5 кВт и 2 аккумулятора.
+vad-phrase-min-0.7	compare-round1-vol94/2026-12-09_13-45-48+noise10dB	speech	noisy	0.333	1	1.54	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа сознает обычную вещь.
+vad-phrase-min-0.7	compare-round1-vol94/2026-12-09_13-46-02+noise10dB	speech	noisy	1.000	1	2.29	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	
+vad-phrase-min-0.7	compare-round1-vol94/2026-12-09_13-46-26+noise10dB	speech	noisy	0.889	1	1.83	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сегодня мы переведем обтики точно программы Не украинских момент.
+vad-phrase-min-0.7	compare-round1-vol94/2026-12-09_13-46-45+noise10dB	speech	noisy	1.000	1	1.6	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	
+vad-phrase-min-0.7	silence/zeros-8s	silence	silence		0	0.0		
+vad-phrase-min-0.7	silence/white-0.005	silence	silence		0	0.0		
+vad-phrase-min-0.7	silence/white-0.013	silence	silence		0	0.0		
+vad-phrase-min-0.7	silence/white-0.030	silence	silence		0	0.0		
+vad-phrase-min-0.7	silence/hum-50hz	silence	silence		0	0.0		
+vad-phrase-min-0.7	clicks/keyboard-8s	silence	silence		0	0.0		
+vad-no-phrase-check	compare-round1-vol94/2026-12-09_13-45-48	speech	clean	0.111	1	0.79	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычную русскую речь.
+vad-no-phrase-check	compare-round1-vol94/2026-12-09_13-46-02	speech	clean	0.000	1	1.55	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.
+vad-no-phrase-check	compare-round1-vol94/2026-12-09_13-46-26	speech	clean	0.000	1	1.58	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.
+vad-no-phrase-check	compare-round1-vol94/2026-12-09_13-46-45	speech	clean	0.000	1	1.69	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.
+vad-no-phrase-check	compare-round1-vol94/2026-12-09_13-47-03	speech	clean	0.917	2	3.31	Today we are testing how accurately the program recognizes plain English speech.	Uh today we are testing you Hmm today we are testing how accurately the program
+vad-no-phrase-check	compare-round1-vol94/2026-12-09_13-47-24	speech	clean	0.083	1	1.68	Today we are testing how accurately the program recognizes plain English speech.	Today we are testing how accurately the program recognize plain English speech.
+vad-no-phrase-check	compare-round1-vol94/2026-12-09_13-47-39	speech	clean	0.000	1	1.54	Please send me the invoice for the battery charger before Friday afternoon.	Please send me the invoice for the battery charger before Friday afternoon.
+vad-no-phrase-check	compare-round1-vol94/2026-12-09_13-47-54	speech	clean	0.750	1	1.78	Нам потрібен інвертор Victron Energy на п'ять кіловат і два акумулятори.	Нам потребен инвертор Викторон Энерджи на 5 киловатт и два аккумулятора.
+vad-no-phrase-check	compare-round2-vol55/2026-12-09_13-50-09	speech	clean	0.222	1	1.55	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычную узкую речь.
+vad-no-phrase-check	compare-round2-vol55/2026-12-09_13-50-22	speech	clean	0.000	1	2.04	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.
+vad-no-phrase-check	compare-round2-vol55/2026-12-09_13-50-36	speech	clean	0.778	1	1.51	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сегодня мы переверяем, насколько точно программы распизнали украинскую мову.
+vad-no-phrase-check	compare-round2-vol55/2026-12-09_13-50-49	speech	clean	0.000	1	1.54	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.
+vad-no-phrase-check	compare-round2-vol55/2026-12-09_13-50-59	speech	clean	0.083	1	1.52	Today we are testing how accurately the program recognizes plain English speech.	Today we are testing how accurately the program recognized plain English speech.
+vad-no-phrase-check	compare-round2-vol55/2026-12-09_13-51-14	speech	clean	0.000	1	1.26	Please send me the invoice for the battery charger before Friday afternoon.	Please send me the invoice for the battery charger before Friday afternoon.
+vad-no-phrase-check	compare-round2-vol55/2026-12-09_13-51-27	speech	clean	0.750	1	1.41	Нам потрібен інвертор Victron Energy на п'ять кіловат і два акумулятори.	Нам потребен инвертор Electro Energy на 5 кВт и 2 аккумулятора.
+vad-no-phrase-check	compare-round1-vol94/2026-12-09_13-45-48+noise10dB	speech	noisy	0.333	1	1.26	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа сознает обычную вещь.
+vad-no-phrase-check	compare-round1-vol94/2026-12-09_13-46-02+noise10dB	speech	noisy	1.000	1	1.51	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	
+vad-no-phrase-check	compare-round1-vol94/2026-12-09_13-46-26+noise10dB	speech	noisy	0.889	1	1.57	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сегодня мы переведем обтики точно программы Не украинских момент.
+vad-no-phrase-check	compare-round1-vol94/2026-12-09_13-46-45+noise10dB	speech	noisy	1.000	1	1.42	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	
+vad-no-phrase-check	silence/zeros-8s	silence	silence		0	0.0		
+vad-no-phrase-check	silence/white-0.005	silence	silence		0	0.0		
+vad-no-phrase-check	silence/white-0.013	silence	silence		0	0.0		
+vad-no-phrase-check	silence/white-0.030	silence	silence		0	0.0		
+vad-no-phrase-check	silence/hum-50hz	silence	silence		0	0.0		
+vad-no-phrase-check	clicks/keyboard-8s	silence	silence		0	0.0		
+vad-phrase-gain	compare-round1-vol94/2026-12-09_13-45-48	speech	clean	0.111	1	1.31	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычную русскую речь.
+vad-phrase-gain	compare-round1-vol94/2026-12-09_13-46-02	speech	clean	0.000	1	1.91	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.
+vad-phrase-gain	compare-round1-vol94/2026-12-09_13-46-26	speech	clean	0.000	1	1.46	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.
+vad-phrase-gain	compare-round1-vol94/2026-12-09_13-46-45	speech	clean	0.000	1	1.63	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.
+vad-phrase-gain	compare-round1-vol94/2026-12-09_13-47-03	speech	clean	0.917	2	2.91	Today we are testing how accurately the program recognizes plain English speech.	Uh today we are testing you Hmm Today we are testing how accurately the program
+vad-phrase-gain	compare-round1-vol94/2026-12-09_13-47-24	speech	clean	0.083	1	1.46	Today we are testing how accurately the program recognizes plain English speech.	Today we are testing how accurately the program recognize plain English speech.
+vad-phrase-gain	compare-round1-vol94/2026-12-09_13-47-39	speech	clean	0.000	1	1.78	Please send me the invoice for the battery charger before Friday afternoon.	Please send me the invoice for the battery charger before Friday afternoon.
+vad-phrase-gain	compare-round1-vol94/2026-12-09_13-47-54	speech	clean	0.750	1	1.48	Нам потрібен інвертор Victron Energy на п'ять кіловат і два акумулятори.	Нам потребен инвертор Викторон Энерджи на 5 киловатт и два аккумулятора.
+vad-phrase-gain	compare-round2-vol55/2026-12-09_13-50-09	speech	clean	0.222	1	1.56	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа распознает обычную узкую речь.
+vad-phrase-gain	compare-round2-vol55/2026-12-09_13-50-22	speech	clean	0.000	1	1.52	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.
+vad-phrase-gain	compare-round2-vol55/2026-12-09_13-50-36	speech	clean	0.667	1	1.56	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сегодня мы переверяем, наскільки точно программы распизнали украинскую мову.
+vad-phrase-gain	compare-round2-vol55/2026-12-09_13-50-49	speech	clean	0.000	1	2.23	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.
+vad-phrase-gain	compare-round2-vol55/2026-12-09_13-50-59	speech	clean	0.083	1	1.54	Today we are testing how accurately the program recognizes plain English speech.	Today we are testing how accurately the program recognize plain English speech.
+vad-phrase-gain	compare-round2-vol55/2026-12-09_13-51-14	speech	clean	0.000	1	1.68	Please send me the invoice for the battery charger before Friday afternoon.	Please send me the invoice for the battery charger before Friday afternoon.
+vad-phrase-gain	compare-round2-vol55/2026-12-09_13-51-27	speech	clean	0.667	1	1.41	Нам потрібен інвертор Victron Energy на п'ять кіловат і два акумулятори.	Нам потребен инвертор Electro Energy на 5 киловатт и два аккумулятора.
+vad-phrase-gain	compare-round1-vol94/2026-12-09_13-45-48+noise10dB	speech	noisy	0.333	1	1.7	Сегодня мы проверяем, как программа распознаёт обычную русскую речь.	Сегодня мы проверяем, как программа сознает обычную вещь.
+vad-phrase-gain	compare-round1-vol94/2026-12-09_13-46-02+noise10dB	speech	noisy	1.000	1	2.09	Мне нужно купить хлеб, молоко и три килограмма яблок до семи вечера.	
+vad-phrase-gain	compare-round1-vol94/2026-12-09_13-46-26+noise10dB	speech	noisy	0.889	1	2.03	Сьогодні ми перевіряємо, наскільки точно програма розпізнає українську мову.	Сегодня мы переведем обтики точно программы неукраинские моменты.
+vad-phrase-gain	compare-round1-vol94/2026-12-09_13-46-45+noise10dB	speech	noisy	1.000	1	1.64	Завтра зранку я зателефоную до магазину і замовлю нову клавіатуру.	
+vad-phrase-gain	silence/zeros-8s	silence	silence		0	0.0		
+vad-phrase-gain	silence/white-0.005	silence	silence		0	0.0		
+vad-phrase-gain	silence/white-0.013	silence	silence		0	0.0		
+vad-phrase-gain	silence/white-0.030	silence	silence		0	0.0		
+vad-phrase-gain	silence/hum-50hz	silence	silence		0	0.0		
+vad-phrase-gain	clicks/keyboard-8s	silence	silence		0	0.0		
